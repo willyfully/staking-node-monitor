@@ -85,6 +85,7 @@ Run `--once` after setup to check what was found.
 
 ```bash
 sudo git clone https://github.com/willyfully/staking-node-monitor /opt/staking-node-monitor
+sudo chown -R $USER: /opt/staking-node-monitor   # the user that will run the service
 cd /opt/staking-node-monitor
 sudo apt install python3-requests      # or: pip install -r requirements.txt
 cp config.example.ini config.ini && chmod 600 config.ini

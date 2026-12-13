@@ -292,6 +292,13 @@ keys_dir = /tmp
         self.assertEqual(keys, {pk(1), pk(2), pk(3)})
         self.assertEqual(idx, {123, 456, 789})
 
+    def test_renamed_host_incident_closed(self):
+        store = self.mon.store
+        store.open_incident("host:oldname:memory", "warning", "host oldname: memory", "", 1)
+        store.open_incident("host:ecc:memory", "warning", "host ecc: memory", "", 1)
+        Monitor(self.cfg, store=store, notifier=self.rec)
+        self.assertEqual([r["key"] for r in store.open_incidents()], ["host:ecc:memory"])
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

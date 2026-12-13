@@ -38,6 +38,7 @@ class Monitor:
         self.th = cfg.thresholds
         self.store = store or Store(cfg.database)
         self.notifier = notifier or Notifier(cfg)
+        self.close_orphan_incidents()
         self.tracker = IncidentTracker(self.store, self.notifier, self.th.reminder_hours)
         self.beacons = {c.name: BeaconClient(c.beacon_url, cfg.request_timeout) for c in cfg.clients}
         self.ecs = {c.name: ExecutionClient(c.execution_url, cfg.request_timeout) for c in cfg.clients}
@@ -48,6 +49,18 @@ class Monitor:
         self.host_prev = {}
         self.host_keys = {}
         self.last_disk_save = 0
+
+    def close_orphan_incidents(self):
+        """Close open incidents about clients, hosts or groups no longer in the config
+        (renamed or removed): nothing would ever resolve them otherwise."""
+        names = {"client": {c.name for c in self.cfg.clients}, "host": {h.name for h in self.cfg.hosts},
+                 "validators": {g.name for g in self.cfg.groups}, "discovery": {g.name for g in self.cfg.groups}}
+        now = int(time.time())
+        for inc in self.store.open_incidents():
+            kind, _, rest = inc["key"].partition(":")
+            if kind in names and rest.split(":")[0] not in names[kind]:
+                self.store.update_incident(inc["id"], closed=now)
+                log.info("Closed incident for removed or renamed %s: %s", kind, inc["title"])
 
     # ---------- chain clock ----------
     def ensure_clock(self):

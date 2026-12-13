@@ -1,0 +1,149 @@
+"""Configuration loading (INI file)."""
+
+import configparser
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ClientPair:
+    name: str
+    role: str  # "primary" or "fallback" (informational, used in messages)
+    beacon_url: str
+    execution_url: str
+
+
+@dataclass
+class ValidatorGroup:
+    name: str
+    keys_dir: str = ""
+    keys_command: str = ""
+    keys_file: str = ""
+
+
+@dataclass
+class Thresholds:
+    fail_checks_before_alert: int = 2
+    cc_max_head_lag_slots: int = 3
+    cc_min_peers: int = 20
+    ec_max_head_age_seconds: int = 60
+    ec_min_peers: int = 10
+    missed_epochs_before_alert: int = 2
+    critical_missed_ratio: float = 0.5
+    reminder_hours: float = 6.0
+    retention_days: int = 90
+
+
+@dataclass
+class EmailConfig:
+    enabled: bool = False
+    smtp_server: str = ""
+    smtp_port: int = 587
+    use_starttls: bool = True
+    username: str = ""
+    password: str = ""
+    sender: str = ""
+    recipients: list = field(default_factory=list)
+    levels: set = field(default_factory=lambda: {"warning", "critical", "info"})
+    daily_report: bool = True
+
+
+@dataclass
+class DiscordConfig:
+    enabled: bool = False
+    webhook_url: str = ""
+    critical_mention: str = ""
+    levels: set = field(default_factory=lambda: {"warning", "critical", "info"})
+    daily_report: bool = True
+
+
+@dataclass
+class Config:
+    check_interval: int = 60
+    daily_report_time: str = "07:00"
+    database: str = "monitor.db"
+    heartbeat_url: str = ""
+    explorer_url: str = "https://beaconcha.in"
+    request_timeout: int = 10
+    notify_proposals: bool = True
+    thresholds: Thresholds = field(default_factory=Thresholds)
+    email: EmailConfig = field(default_factory=EmailConfig)
+    discord: DiscordConfig = field(default_factory=DiscordConfig)
+    clients: list = field(default_factory=list)
+    groups: list = field(default_factory=list)
+
+
+def _levels(value):
+    return {v.strip().lower() for v in value.split(",") if v.strip()}
+
+
+def load_config(path):
+    parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None)
+    if not parser.read(path):
+        raise FileNotFoundError(f"Configuration file not found: {path}")
+
+    cfg = Config()
+    if parser.has_section("general"):
+        g = parser["general"]
+        cfg.check_interval = g.getint("check_interval", cfg.check_interval)
+        cfg.daily_report_time = g.get("daily_report_time", cfg.daily_report_time).strip('"')
+        cfg.database = g.get("database", cfg.database)
+        cfg.heartbeat_url = g.get("heartbeat_url", "").strip()
+        cfg.explorer_url = g.get("explorer_url", cfg.explorer_url).rstrip("/")
+        cfg.request_timeout = g.getint("request_timeout", cfg.request_timeout)
+        cfg.notify_proposals = g.getboolean("notify_proposals", cfg.notify_proposals)
+
+    if parser.has_section("thresholds"):
+        t = parser["thresholds"]
+        th = cfg.thresholds
+        for name, default in vars(Thresholds()).items():
+            if name in t:
+                th.__setattr__(name, type(default)(t.get(name)))
+
+    if parser.has_section("email"):
+        e = parser["email"]
+        cfg.email = EmailConfig(
+            enabled=e.getboolean("enabled", False),
+            smtp_server=e.get("smtp_server", ""),
+            smtp_port=e.getint("smtp_port", 587),
+            use_starttls=e.getboolean("use_starttls", True),
+            username=e.get("username", ""),
+            password=e.get("password", ""),
+            sender=e.get("from", e.get("username", "")),
+            recipients=[r.strip() for r in e.get("to", "").split(",") if r.strip()],
+            levels=_levels(e.get("levels", "info,warning,critical")),
+            daily_report=e.getboolean("daily_report", True),
+        )
+
+    if parser.has_section("discord"):
+        d = parser["discord"]
+        cfg.discord = DiscordConfig(
+            enabled=d.getboolean("enabled", False),
+            webhook_url=d.get("webhook_url", "").strip(),
+            critical_mention=d.get("critical_mention", "").strip(),
+            levels=_levels(d.get("levels", "info,warning,critical")),
+            daily_report=d.getboolean("daily_report", True),
+        )
+
+    for section in parser.sections():
+        if section.startswith("client:"):
+            s = parser[section]
+            cfg.clients.append(ClientPair(
+                name=section.split(":", 1)[1].strip(),
+                role=s.get("role", "primary"),
+                beacon_url=s.get("beacon_url", "").rstrip("/"),
+                execution_url=s.get("execution_url", "").rstrip("/"),
+            ))
+        elif section.startswith("validators:"):
+            s = parser[section]
+            cfg.groups.append(ValidatorGroup(
+                name=section.split(":", 1)[1].strip(),
+                keys_dir=s.get("keys_dir", "").strip(),
+                keys_command=s.get("keys_command", "").strip(),
+                keys_file=s.get("keys_file", "").strip(),
+            ))
+
+    if not cfg.clients:
+        raise ValueError("At least one [client:NAME] section is required")
+    # Primary clients first: they are queried first for chain data.
+    cfg.clients.sort(key=lambda c: 0 if c.role == "primary" else 1)
+    return cfg

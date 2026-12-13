@@ -1,0 +1,16 @@
+[Unit]
+Description=Staking node monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=USER
+WorkingDirectory=/opt/staking-node-monitor
+ExecStart=/usr/bin/python3 -m node_monitor -c /opt/staking-node-monitor/config.ini
+ExecStopPost=/usr/bin/python3 -m node_monitor -c /opt/staking-node-monitor/config.ini --notify-stop
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

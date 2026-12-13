@@ -1,0 +1,292 @@
+"""Main loop and command line entry point."""
+
+import argparse
+import logging
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+from . import __version__
+from .apis import ApiError, BeaconClient, ExecutionClient
+from .checks import SlotClock, check_consensus, check_execution, describe_cc, describe_ec
+from .config import load_config
+from .incidents import IncidentTracker
+from .notify import Notifier
+from .report import build_report
+from .store import Store
+from .validators import SLASHED, check_liveness, check_proposals, check_rewards, refresh_validators
+
+log = logging.getLogger("node_monitor")
+
+VALIDATOR_REFRESH_SECONDS = 6 * 3600
+EPOCH_CHECK_FROM_SLOT = 16  # check epoch N-1 once half of epoch N has passed
+
+
+class LogNotifier:
+    def send(self, level, title, text, html=None, is_report=False):
+        log.info("[%s] %s\n%s", level, title, text)
+
+
+class Monitor:
+    def __init__(self, cfg, store=None, notifier=None):
+        self.cfg = cfg
+        self.th = cfg.thresholds
+        self.store = store or Store(cfg.database)
+        self.notifier = notifier or Notifier(cfg)
+        self.tracker = IncidentTracker(self.store, self.notifier, self.th.reminder_hours)
+        self.beacons = {c.name: BeaconClient(c.beacon_url, cfg.request_timeout) for c in cfg.clients}
+        self.ecs = {c.name: ExecutionClient(c.execution_url, cfg.request_timeout) for c in cfg.clients}
+        self.clock = None
+        self.last = {}  # latest check results per client: {"cc": ..., "ec": ...}
+
+    # ---------- chain clock ----------
+    def ensure_clock(self):
+        if self.clock:
+            return True
+        for c in self.cfg.clients:
+            try:
+                b = self.beacons[c.name]
+                spec = b.spec()
+                self.clock = SlotClock(b.genesis_time(), int(spec["SECONDS_PER_SLOT"]),
+                                       int(spec["SLOTS_PER_EPOCH"]))
+                return True
+            except (ApiError, KeyError, ValueError) as e:
+                log.warning("Cannot read genesis/spec from %s: %s", c.name, e)
+        return False
+
+    def chain_beacon(self):
+        """Beacon used for chain data: first healthy client, else first reachable one."""
+        for want_ok in (True, False):
+            for c in self.cfg.clients:
+                cc = self.last.get(c.name, {}).get("cc")
+                if cc and cc["reachable"] and (cc["ok"] or not want_ok):
+                    return self.beacons[c.name]
+        return None
+
+    # ---------- status text ----------
+    def status_lines(self):
+        lines = []
+        for c in self.cfg.clients:
+            res = self.last.get(c.name, {})
+            for kind, desc in (("ec", describe_ec), ("cc", describe_cc)):
+                s = res.get(kind)
+                if s is None:
+                    continue
+                label = "Execution" if kind == "ec" else "Consensus"
+                mark = "OK  " if s["ok"] else "FAIL"
+                lines.append(f"  [{mark}] {c.name} ({c.role}) {label}: {desc(s)}")
+        return lines
+
+    def client_details(self, client, kind, s):
+        label = "execution" if kind == "ec" else "consensus"
+        lines = [f"{client.name} ({client.role}) {label} client",
+                 f"URL: {client.execution_url if kind == 'ec' else client.beacon_url}",
+                 "Problems:"] + [f"  - {p}" for p in s["problems"]]
+        lines += ["", "All clients now:"] + self.status_lines()
+        return "\n".join(lines)
+
+    # ---------- checks ----------
+    def check_clients(self, now):
+        for c in self.cfg.clients:
+            cc = check_consensus(self.beacons[c.name], self.clock, self.th)
+            ec = check_execution(self.ecs[c.name], self.th)
+            self.last[c.name] = {"cc": cc, "ec": ec}
+            self.store.add_sample(now, c.name, "cc", cc)
+            self.store.add_sample(now, c.name, "ec", ec)
+
+        for c in self.cfg.clients:
+            for kind in ("cc", "ec"):
+                s = self.last[c.name][kind]
+                label = "consensus" if kind == "cc" else "execution"
+                first = s["problems"][0] if s["problems"] else ""
+                self.tracker.observe(
+                    f"client:{c.name}:{kind}", not s["ok"], severity="warning",
+                    title=f"{c.name} ({c.role}) {label} client: {first}",
+                    details=self.client_details(c, kind, s),
+                    fail_threshold=self.th.fail_checks_before_alert, now=now)
+
+        for kind, label in (("cc", "consensus"), ("ec", "execution")):
+            all_down = all(not self.last[c.name][kind]["ok"] for c in self.cfg.clients)
+            self.tracker.observe(
+                f"all:{kind}", all_down, severity="critical",
+                title=f"No healthy {label} client (primary and fallback down)",
+                details="\n".join(["All clients now:"] + self.status_lines()),
+                fail_threshold=self.th.fail_checks_before_alert, now=now)
+
+    def refresh_validators(self, now, force=False):
+        last = self.store.get("validators_refreshed", 0)
+        if not force and now - last < VALIDATOR_REFRESH_SECONDS:
+            return
+        beacon = self.chain_beacon()
+        if beacon is None:
+            return
+        try:
+            events, errors = refresh_validators(beacon, self.store, self.cfg.groups, now)
+        except ApiError as e:
+            log.warning("Validator refresh failed: %s", e)
+            return
+        self.store.set("validators_refreshed", now)
+        for err in errors:
+            self.tracker.observe(f"discovery:{err.split(':')[0]}", True, severity="warning",
+                                 title=f"Validator key discovery problem — {err}", details=err, now=now)
+        failed = {err.split(":")[0] for err in errors}
+        for g in self.cfg.groups:
+            if g.name not in failed:
+                self.tracker.observe(f"discovery:{g.name}", False, now=now)
+        for grp, pk, idx, old, new in events:
+            level = "critical" if new in SLASHED else "info"
+            link = f"{self.cfg.explorer_url}/validator/{idx}" if idx is not None else pk
+            self.tracker.event(level, f"{grp}: validator {idx} status {old} → {new}",
+                               f"Group: {grp}\nValidator: {idx}\nPubkey: {pk}\n"
+                               f"Status: {old} → {new}\n{link}", key=f"validator:{grp}", now=now)
+
+    def check_epochs(self, now):
+        current = self.clock.epoch(now)
+        if self.clock.slot_in_epoch(now) < EPOCH_CHECK_FROM_SLOT:
+            return
+        target = current - 1
+        if self.store.get("last_epoch_checked", -1) >= target:
+            return
+        self.store.set("last_epoch_checked", target)
+        beacon = self.chain_beacon()
+        if beacon is None:
+            log.warning("No reachable beacon node: skipping duty checks for epoch %s", target)
+            return
+
+        try:
+            liveness = check_liveness(beacon, self.store, target, now)
+        except ApiError as e:
+            log.warning("Liveness check failed for epoch %s: %s", target, e)
+            liveness = {}
+        for grp, (active, missed) in liveness.items():
+            ratio = len(missed) / active if active else 0
+            links = "\n".join(f"  {self.cfg.explorer_url}/validator/{i}" for i in missed[:20])
+            more = f"\n  … and {len(missed) - 20} more" if len(missed) > 20 else ""
+            details = (f"Group {grp}, epoch {target}: {len(missed)}/{active} validators "
+                       f"not seen attesting.\n{links}{more}\n\nAll clients now:\n"
+                       + "\n".join(self.status_lines()))
+            self.tracker.observe(
+                f"validators:{grp}:attestations", bool(missed),
+                severity="critical" if ratio >= self.th.critical_missed_ratio else "warning",
+                title=f"{grp}: missed attestations ({len(missed)}/{active} in epoch {target})",
+                details=details if missed else f"Group {grp}: all {active} validators attesting.",
+                fail_threshold=self.th.missed_epochs_before_alert, now=now)
+
+        try:
+            for grp, idx, slot, status in check_proposals(beacon, self.store, target, now):
+                link = f"{self.cfg.explorer_url}/slot/{slot}"
+                if status == "missed":
+                    self.tracker.event("critical", f"{grp}: MISSED block proposal (validator {idx}, slot {slot})",
+                                       f"Validator {idx} ({grp}) missed its proposal at slot {slot}.\n{link}\n\n"
+                                       "All clients now:\n" + "\n".join(self.status_lines()),
+                                       key=f"proposal:{grp}", now=now)
+                elif self.cfg.notify_proposals:
+                    self.notifier.send("info", f"{grp}: block proposed (validator {idx}, slot {slot})", link)
+        except ApiError as e:
+            log.warning("Proposal check failed for epoch %s: %s", target, e)
+
+        try:
+            check_rewards(beacon, self.store, target - 1, now)
+        except (ApiError, KeyError, ValueError) as e:
+            log.warning("Attestation rewards unavailable for epoch %s: %s", target - 1, e)
+
+    # ---------- report ----------
+    def next_report_time(self, now):
+        hh, mm = map(int, self.cfg.daily_report_time.split(":"))
+        today = datetime.fromtimestamp(now, timezone.utc).replace(hour=hh, minute=mm, second=0,
+                                                                    microsecond=0)
+        return today if today.timestamp() > now else today + timedelta(days=1)
+
+    def maybe_report(self, now):
+        due = self.store.get("next_report")
+        if due is None:
+            due = int(self.next_report_time(now).timestamp())
+            self.store.set("next_report", due)
+        if now >= due:
+            self.send_report(now)
+            self.store.set("next_report", int(self.next_report_time(now + 60).timestamp()))
+            self.store.prune(self.th.retention_days)
+
+    def send_report(self, now=None):
+        text, html = build_report(self.store, self.cfg, now)
+        date = datetime.fromtimestamp(now or time.time(), timezone.utc).strftime("%Y-%m-%d")
+        self.notifier.send("report", f"Daily node report {date}", text, html, is_report=True)
+
+    # ---------- loop ----------
+    def heartbeat(self):
+        if self.cfg.heartbeat_url:
+            try:
+                requests.get(self.cfg.heartbeat_url, timeout=10)
+            except requests.RequestException as e:
+                log.warning("Heartbeat failed: %s", e)
+
+    def tick(self, now=None):
+        now = now or int(time.time())
+        self.ensure_clock()
+        self.check_clients(now)
+        if self.clock and self.cfg.groups:
+            self.refresh_validators(now)
+            self.check_epochs(now)
+        self.maybe_report(now)
+        self.heartbeat()
+
+    def run(self):
+        self.tick()
+        active = sum(1 for v in self.store.validators() if v["status"] and v["status"].startswith("active"))
+        self.notifier.send("info", f"Node monitor {__version__} started",
+                           f"Watching {len(self.cfg.clients)} client pair(s), {len(self.cfg.groups)} "
+                           f"validator group(s), {active} active validator(s).\n\n"
+                           + "\n".join(["Clients:"] + self.status_lines()))
+        while True:
+            interval = self.cfg.check_interval
+            time.sleep(interval - (time.time() % interval))
+            try:
+                self.tick()
+            except Exception:  # keep monitoring whatever happens
+                log.exception("Unexpected error during check")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Staking node monitor")
+    p.add_argument("-c", "--config", default="config.ini")
+    p.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--once", action="store_true", help="run one check, print status and exit")
+    g.add_argument("--report-now", action="store_true", help="send the daily report now and exit")
+    g.add_argument("--test-notify", action="store_true", help="send a test message and exit")
+    g.add_argument("--notify-stop", action="store_true", help="send a 'monitor stopped' message")
+    args = p.parse_args(argv)
+    logging.basicConfig(level=args.log_level, format="%(asctime)s %(levelname)s %(message)s")
+
+    cfg = load_config(args.config)
+    if args.test_notify:
+        Notifier(cfg).send("info", "Node monitor test message", "If you can read this, notifications work.")
+        return 0
+    if args.notify_stop:
+        Notifier(cfg).send("warning", "Node monitor stopped",
+                           "The monitoring service has stopped. No alerts will be sent until it restarts.")
+        return 0
+
+    if args.once:
+        # Dry run: in-memory database, notifications only logged.
+        monitor = Monitor(cfg, store=Store(":memory:"), notifier=LogNotifier())
+        monitor.ensure_clock()
+        monitor.check_clients(int(time.time()))
+        print("\n".join(monitor.status_lines()))
+        if monitor.clock and cfg.groups:
+            monitor.refresh_validators(int(time.time()), force=True)
+            for v in monitor.store.validators():
+                print(f"  {v['grp']}: {v['idx']} {v['status']}")
+        return 0
+    monitor = Monitor(cfg)
+    if args.report_now:
+        monitor.send_report()
+        return 0
+    monitor.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

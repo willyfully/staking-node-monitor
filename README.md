@@ -1,0 +1,117 @@
+# Staking node monitor
+
+Email and Discord alerts, plus daily 24h / 7d / 30d reports, for Ethereum staking setups
+(Rocket Pool Smartnode, NodeSet Hyperdrive or any client stack). It reads the standard
+**Beacon API** and **execution JSON-RPC** directly, so it works with every client and with
+split setups (execution/consensus on one machine, validator clients on others).
+
+It answers two questions:
+
+1. **Are my clients healthy?** Every minute, for every execution + consensus pair.
+2. **Are my validators doing their duties?** Every epoch, for every validator you run.
+
+## What it checks
+
+| Target | How | Alert when |
+|---|---|---|
+| Consensus client | `/eth/v1/node/syncing`, `/peer_count`, `/version` | API unreachable, syncing, head lagging behind the wall clock, optimistic mode, execution client offline, low peers |
+| Execution client | `eth_syncing`, latest block, `net_peerCount`, `web3_clientVersion` | RPC unreachable, syncing, latest block too old, low peers |
+| All pairs at once | — | **critical** when no healthy consensus (or execution) client is left |
+| Attestations | `/eth/v1/validator/liveness/{epoch}` | validators not seen attesting for N epochs in a row (**critical** when a large share of a group is affected, which usually means a validator client is down) |
+| Effectiveness | `/eth/v1/beacon/rewards/attestations/{epoch}` | used in reports (actual vs ideal head/target/source rewards) |
+| Block proposals | proposer duties + block headers | **critical** on a missed proposal; optional info on success |
+| Validator status | `/eth/v1/beacon/states/head/validators` | activation, exit, withdrawal (info), slashing (**critical**) |
+
+Every alert includes the measured values and the state of all client pairs at that moment,
+so you can tell at once whether a missed attestation comes from a client or from a
+validator client. When an incident ends you get a recovery message with its duration.
+
+Noise control: a client must fail several checks in a row before an alert (default 2),
+and an attestation problem must last several epochs (default 2). Critical alerts are
+repeated every few hours while they last (default 6 h).
+
+## Daily report
+
+Sent by email (HTML + plain text) and/or Discord at a fixed UTC time:
+
+- **Clients**: availability, incident count, total and longest downtime, average peers,
+  95th percentile head lag, current client version.
+- **Validators** (per group): active / pending / exited counts, attestation rate, missed
+  attestations, effectiveness, attestation rewards, blocks proposed / missed.
+- Each metric for **24h, 7d and 30d**, with a trend arrow (24h compared with 7d).
+- All incidents of the last 24 hours.
+- Monitor coverage, so you can see whether the monitor itself was down.
+
+## Validator discovery
+
+Keys are found automatically every 6 hours, so new validators are picked up and exited ones
+drop out of attestation checks without any config change. Sources per group:
+
+- `keys_dir`: a local directory scanned recursively. Public keys are read from keystore
+  file/directory names and from the plaintext `pubkey` field of EIP-2335 keystores
+  (Lighthouse, Teku, Nimbus and Lodestar layouts).
+- `keys_command`: any command whose output contains the public keys, e.g. over SSH for keys
+  on another machine.
+- `keys_file`: a text file listing public keys.
+
+Prysm stores keys in an encrypted wallet, so use `keys_command` or `keys_file` with Prysm.
+Run `--once` after setup to check what was found.
+
+## Installation
+
+```bash
+sudo git clone https://github.com/<you>/staking-node-monitor /opt/staking-node-monitor
+cd /opt/staking-node-monitor
+sudo apt install python3-requests      # or: pip install -r requirements.txt
+cp config.example.ini config.ini && chmod 600 config.ini
+nano config.ini
+
+python3 -m node_monitor -c config.ini --once         # dry run: client status + validators found
+python3 -m node_monitor -c config.ini --test-notify  # test email / Discord
+python3 -m node_monitor -c config.ini --report-now   # send a report now
+```
+
+Run it as a service (edit `User` and paths in the unit file first):
+
+```bash
+sudo mkdir -p /var/lib/node-monitor && sudo chown USER /var/lib/node-monitor
+sudo cp node-monitor.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now node-monitor
+journalctl -u node-monitor -f
+```
+
+The service sends a message when it starts and when it stops. To be warned if the machine
+running the monitor dies, set `heartbeat_url` to a dead man's switch such as
+[healthchecks.io](https://healthchecks.io).
+
+### Network access
+
+The monitor needs the beacon API (default port 5052) and the execution JSON-RPC (default
+8545) of each client pair. With Rocket Pool or Hyperdrive, enable the option that exposes
+these ports in the service configuration. Then allow only the monitor's machine in your
+firewall. **Never expose these ports to the internet.**
+
+## Example setup
+
+One machine runs the main execution + consensus pair, one runs the Rocket Pool validator
+clients (rp1, rp2, rp3), and a third runs Hyperdrive with its own client pair, used by
+everything as fallback. The monitor runs on the validator machine: see
+[`config.example.ini`](config.example.ini).
+
+## Development
+
+```bash
+python3 -m unittest -v
+```
+
+Tests run against a small fake beacon node / execution client (`tests/fake_node.py`).
+
+## Upgrading from v1
+
+v1 parsed the output of `rocketpool node sync` / `hyperdrive service sync`. v2 uses the
+APIs directly and has a new configuration format: start again from `config.example.ini`.
+`send_stop_notification.py` is replaced by `--notify-stop`.
+
+## License
+
+MIT

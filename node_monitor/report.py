@@ -1,0 +1,236 @@
+"""Daily report: 24h / 7d / 30d statistics, rendered as plain text and HTML."""
+
+import html
+import time
+from datetime import datetime, timezone
+
+from .incidents import fmt_duration
+from .validators import SLASHED, status_bucket
+
+WINDOWS = [("24h", 86400), ("7d", 7 * 86400), ("30d", 30 * 86400)]
+KIND_LABEL = {"cc": "Consensus", "ec": "Execution"}
+
+
+def _p95(values):
+    values = sorted(v for v in values if v is not None)
+    if not values:
+        return None
+    return values[min(len(values) - 1, int(round(0.95 * (len(values) - 1))))]
+
+
+def client_stats(store, client, kind, start, end):
+    rows = store.q("SELECT ok, lag, peers FROM client_samples "
+                   "WHERE client=? AND kind=? AND ts>=? AND ts<=?", (client, kind, start, end))
+    st = {"samples": len(rows)}
+    if rows:
+        st["availability"] = 100.0 * sum(r["ok"] for r in rows) / len(rows)
+        peers = [r["peers"] for r in rows if r["peers"] is not None]
+        st["avg_peers"] = sum(peers) / len(peers) if peers else None
+        st["p95_lag"] = _p95([r["lag"] for r in rows])
+    incs = store.q("SELECT opened, closed FROM incidents WHERE key=? AND opened<? "
+                   "AND (closed IS NULL OR closed>=?)", (f"client:{client}:{kind}", end, start))
+    downs = [min(i["closed"] or end, end) - max(i["opened"], start) for i in incs]
+    st["incidents"] = len(incs)
+    st["downtime"] = sum(downs)
+    st["longest"] = max(downs) if downs else 0
+    return st
+
+
+def group_stats(store, grp, start, end):
+    r = store.q("SELECT SUM(active) a, SUM(live) l, SUM(actual_gwei) act, SUM(ideal_gwei) ide, "
+                "COUNT(active) n FROM epochs WHERE grp=? AND ts>=? AND ts<=?", (grp, start, end))[0]
+    st = {"epochs": r["n"] or 0}
+    if r["a"]:
+        st["attestation_rate"] = 100.0 * r["l"] / r["a"]
+        st["missed"] = r["a"] - r["l"]
+    if r["ide"]:
+        st["effectiveness"] = 100.0 * r["act"] / r["ide"]
+    if r["act"] is not None:
+        st["rewards_eth"] = r["act"] / 1e9
+    props = store.q("SELECT status, COUNT(*) c FROM proposals WHERE grp=? AND ts>=? AND ts<=? "
+                    "GROUP BY status", (grp, start, end))
+    st["proposed"] = sum(p["c"] for p in props if p["status"] == "proposed")
+    st["missed_proposals"] = sum(p["c"] for p in props if p["status"] == "missed")
+    return st
+
+
+def _trend(day, week, higher_is_better=True):
+    if day is None or week is None:
+        return ""
+    diff = day - week
+    if abs(diff) < 0.05:
+        return "="
+    better = diff > 0 if higher_is_better else diff < 0
+    return "▲" if better else "▼"
+
+
+def _pct(v):
+    return "n/a" if v is None else f"{v:.2f}%"
+
+
+def _num(v, fmt="{:.0f}"):
+    return "n/a" if v is None else fmt.format(v)
+
+
+def build_report(store, cfg, now=None):
+    now = now or int(time.time())
+    clients_table = []
+    for c in cfg.clients:
+        for kind in ("ec", "cc"):
+            stats = {w: client_stats(store, c.name, kind, now - s, now) for w, s in WINDOWS}
+            last = store.q("SELECT version, ok, problems FROM client_samples WHERE client=? "
+                           "AND kind=? ORDER BY ts DESC LIMIT 1", (c.name, kind))
+            clients_table.append({"name": f"{c.name} ({c.role}) {KIND_LABEL[kind]}", "kind": kind,
+                                  "stats": stats, "last": dict(last[0]) if last else None})
+
+    groups_table = []
+    for g in cfg.groups:
+        vals = store.validators(g.name)
+        counts = {}
+        for v in vals:
+            b = status_bucket(v["status"]) if v["status"] != "not_deposited" else "not deposited"
+            counts[b] = counts.get(b, 0) + 1
+        slashed = sum(1 for v in vals if v["status"] in SLASHED)
+        stats = {w: group_stats(store, g.name, now - s, now) for w, s in WINDOWS}
+        groups_table.append({"name": g.name, "counts": counts, "slashed": slashed, "stats": stats})
+
+    day_ago = now - 86400
+    incidents = store.q("SELECT * FROM incidents WHERE opened>=? OR closed IS NULL OR closed>=? "
+                        "ORDER BY opened", (day_ago, day_ago))
+    expected = 86400 / cfg.check_interval
+    got = store.q("SELECT COUNT(DISTINCT ts) n FROM client_samples WHERE ts>=?", (day_ago,))[0]["n"]
+    coverage = min(100.0, 100.0 * got / expected) if expected else None
+
+    open_incs = store.open_incidents()
+    if open_incs:
+        worst = "critical" if any(i["severity"] == "critical" for i in open_incs) else "warning"
+        headline = f"{len(open_incs)} open incident(s), worst: {worst}"
+    else:
+        headline = "All good: no open incidents"
+    data = {"headline": headline, "now": now, "clients": clients_table, "groups": groups_table,
+            "incidents": [dict(i) for i in incidents],
+            "coverage": coverage, "explorer": cfg.explorer_url}
+    return render_text(data), render_html(data)
+
+
+def _ts(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _client_rows(c):
+    s = {w: c["stats"][w] for w, _ in WINDOWS}
+    lag_label = "p95 head lag (slots)" if c["kind"] == "cc" else "p95 head age (s)"
+    return [
+        ("Availability", [_pct(s[w].get("availability")) for w, _ in WINDOWS],
+         _trend(s["24h"].get("availability"), s["7d"].get("availability"))),
+        ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),
+        ("Downtime", [fmt_duration(s[w]["downtime"]) for w, _ in WINDOWS], ""),
+        ("Longest incident", [fmt_duration(s[w]["longest"]) for w, _ in WINDOWS], ""),
+        ("Avg peers", [_num(s[w].get("avg_peers")) for w, _ in WINDOWS], ""),
+        (lag_label, [_num(s[w].get("p95_lag")) for w, _ in WINDOWS],
+         _trend(s["24h"].get("p95_lag"), s["7d"].get("p95_lag"), higher_is_better=False)),
+    ]
+
+
+def _group_rows(g):
+    s = {w: g["stats"][w] for w, _ in WINDOWS}
+    return [
+        ("Attestation rate", [_pct(s[w].get("attestation_rate")) for w, _ in WINDOWS],
+         _trend(s["24h"].get("attestation_rate"), s["7d"].get("attestation_rate"))),
+        ("Missed attestations", [_num(s[w].get("missed")) for w, _ in WINDOWS], ""),
+        ("Effectiveness", [_pct(s[w].get("effectiveness")) for w, _ in WINDOWS],
+         _trend(s["24h"].get("effectiveness"), s["7d"].get("effectiveness"))),
+        ("Attestation rewards (ETH)", [_num(s[w].get("rewards_eth"), "{:.5f}") for w, _ in WINDOWS], ""),
+        ("Blocks proposed / missed",
+         [f"{s[w]['proposed']} / {s[w]['missed_proposals']}" for w, _ in WINDOWS], ""),
+    ]
+
+
+def _counts(g):
+    order = ["active", "pending", "exited", "not deposited", "unknown"]
+    parts = [f"{g['counts'][k]} {k}" for k in order if g["counts"].get(k)]
+    if g["slashed"]:
+        parts.append(f"{g['slashed']} SLASHED")
+    return ", ".join(parts) or "no validators found"
+
+
+def _incident_line(i, now):
+    end = i["closed"]
+    dur = fmt_duration((end or now) - i["opened"])
+    state = "ongoing" if end is None else f"lasted {dur}"
+    if end is not None and end == i["opened"]:
+        state = "event"
+    return f"{_ts(i['opened'])} [{i['severity']}] {i['title']} ({state})"
+
+
+def render_text(d):
+    out = [f"Daily report — {_ts(d['now'])}", d["headline"], ""]
+    width = 30
+    header = f"{'':{width}} {'24h':>10} {'7d':>10} {'30d':>10}  trend"
+    out += ["CLIENTS", "=" * len(header)]
+    for c in d["clients"]:
+        out.append(c["name"])
+        if c["last"] and not c["last"]["ok"]:
+            out.append(f"  NOW FAILING: {c['last']['problems']}")
+        if c["last"] and c["last"]["version"]:
+            out.append(f"  {c['last']['version']}")
+        out.append(header)
+        for label, vals, trend in _client_rows(c):
+            out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
+        out.append("")
+    out += ["VALIDATORS", "=" * len(header)]
+    for g in d["groups"]:
+        out.append(f"{g['name']}: {_counts(g)}")
+        out.append(header)
+        for label, vals, trend in _group_rows(g):
+            out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
+        out.append("")
+    out += ["LAST 24H", "=" * len(header)]
+    if d["incidents"]:
+        out += [_incident_line(i, d["now"]) for i in d["incidents"]]
+    else:
+        out.append("No incidents.")
+    if d["coverage"] is not None:
+        out += ["", f"Monitor coverage (24h): {d['coverage']:.1f}% of expected checks"]
+    out += ["", "Trend: 24h compared with the 7-day value (▲ better, ▼ worse)."]
+    return "\n".join(out)
+
+
+def _table_html(rows):
+    th = "".join(f"<th style='text-align:right;padding:4px 10px'>{w}</th>" for w, _ in WINDOWS)
+    body = ""
+    for label, vals, trend in rows:
+        color = {"▲": "#188038", "▼": "#d93025"}.get(trend, "#5f6368")
+        tds = "".join(f"<td style='text-align:right;padding:4px 10px'>{html.escape(v)}</td>" for v in vals)
+        body += (f"<tr><td style='padding:4px 10px;width:200px'>{html.escape(label)}</td>{tds}"
+                 f"<td style='color:{color};padding:4px 10px'>{trend}</td></tr>")
+    return ("<table style='border-collapse:collapse;font-size:14px;margin-bottom:16px'>"
+            f"<tr><th></th>{th}<th></th></tr>{body}</table>")
+
+
+def render_html(d):
+    e = html.escape
+    parts = [f"<div style='font-family:Arial,Helvetica,sans-serif;color:#202124'>"
+             f"<h2>Daily report — {_ts(d['now'])}</h2><p><b>{e(d['headline'])}</b></p><h3>Clients</h3>"]
+    for c in d["clients"]:
+        parts.append(f"<b>{e(c['name'])}</b>")
+        if c["last"] and c["last"]["version"]:
+            parts.append(f" <span style='color:#5f6368'>{e(c['last']['version'])}</span>")
+        if c["last"] and not c["last"]["ok"]:
+            parts.append(f"<br><span style='color:#d93025'>Now failing: {e(c['last']['problems'])}</span>")
+        parts.append(_table_html(_client_rows(c)))
+    parts.append("<h3>Validators</h3>")
+    for g in d["groups"]:
+        parts.append(f"<b>{e(g['name'])}</b>: {e(_counts(g))}")
+        parts.append(_table_html(_group_rows(g)))
+    parts.append("<h3>Last 24h</h3><ul>")
+    if d["incidents"]:
+        parts += [f"<li>{e(_incident_line(i, d['now']))}</li>" for i in d["incidents"]]
+    else:
+        parts.append("<li>No incidents.</li>")
+    parts.append("</ul>")
+    if d["coverage"] is not None:
+        parts.append(f"<p style='color:#5f6368'>Monitor coverage (24h): {d['coverage']:.1f}% of expected "
+                     "checks. Trend: 24h compared with the 7-day value.</p>")
+    parts.append("</div>")
+    return "".join(parts)

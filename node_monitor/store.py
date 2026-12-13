@@ -1,0 +1,156 @@
+"""SQLite storage for samples, incidents, epoch results and validator states."""
+
+import json
+import os
+import sqlite3
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS client_samples (
+    ts INTEGER NOT NULL,
+    client TEXT NOT NULL,
+    kind TEXT NOT NULL,            -- 'cc' or 'ec'
+    ok INTEGER NOT NULL,
+    reachable INTEGER NOT NULL,
+    lag REAL,                      -- cc: head lag in slots; ec: head block age in seconds
+    peers INTEGER,
+    version TEXT,
+    problems TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_samples ON client_samples(client, kind, ts);
+
+CREATE TABLE IF NOT EXISTS incidents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    opened INTEGER NOT NULL,
+    closed INTEGER,
+    last_notified INTEGER,
+    details TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_incidents ON incidents(key, opened);
+
+CREATE TABLE IF NOT EXISTS epochs (
+    epoch INTEGER NOT NULL,
+    grp TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    active INTEGER,
+    live INTEGER,
+    missed TEXT,                   -- JSON list of indices not seen live
+    actual_gwei INTEGER,           -- head+target+source rewards (attestation rewards API)
+    ideal_gwei INTEGER,
+    PRIMARY KEY (epoch, grp)
+);
+
+CREATE TABLE IF NOT EXISTS proposals (
+    slot INTEGER PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    grp TEXT NOT NULL,
+    validator_index INTEGER NOT NULL,
+    status TEXT NOT NULL           -- 'proposed' or 'missed'
+);
+
+CREATE TABLE IF NOT EXISTS validators (
+    pubkey TEXT PRIMARY KEY,
+    grp TEXT NOT NULL,
+    idx INTEGER,
+    status TEXT,
+    effective_balance INTEGER,
+    updated INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS validator_events (
+    ts INTEGER NOT NULL,
+    grp TEXT NOT NULL,
+    pubkey TEXT NOT NULL,
+    idx INTEGER,
+    old_status TEXT,
+    new_status TEXT
+);
+
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+class Store:
+    def __init__(self, path):
+        if os.path.dirname(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    def q(self, sql, args=()):
+        return self.db.execute(sql, args).fetchall()
+
+    def x(self, sql, args=()):
+        cur = self.db.execute(sql, args)
+        self.db.commit()
+        return cur
+
+    # --- key/value ---
+    def get(self, key, default=None):
+        rows = self.q("SELECT value FROM kv WHERE key=?", (key,))
+        return json.loads(rows[0]["value"]) if rows else default
+
+    def set(self, key, value):
+        self.x("INSERT INTO kv(key, value) VALUES(?, ?) "
+               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+
+    # --- samples ---
+    def add_sample(self, ts, client, kind, s):
+        self.x("INSERT INTO client_samples VALUES (?,?,?,?,?,?,?,?,?)",
+               (ts, client, kind, int(s["ok"]), int(s["reachable"]), s.get("lag"),
+                s.get("peers"), s.get("version"), "; ".join(s["problems"])))
+
+    # --- incidents ---
+    def open_incidents(self):
+        return self.q("SELECT * FROM incidents WHERE closed IS NULL")
+
+    def open_incident(self, key, severity, title, details, ts):
+        cur = self.x("INSERT INTO incidents(key, severity, title, opened, last_notified, details) "
+                     "VALUES (?,?,?,?,?,?)", (key, severity, title, ts, ts, details))
+        return cur.lastrowid
+
+    def update_incident(self, incident_id, **fields):
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.x(f"UPDATE incidents SET {cols} WHERE id=?", (*fields.values(), incident_id))
+
+    # --- validators ---
+    def validators(self, grp=None):
+        if grp:
+            return self.q("SELECT * FROM validators WHERE grp=?", (grp,))
+        return self.q("SELECT * FROM validators")
+
+    def upsert_validator(self, pubkey, grp, idx, status, eff, ts):
+        self.x("INSERT INTO validators VALUES (?,?,?,?,?,?) ON CONFLICT(pubkey) DO UPDATE SET "
+               "grp=excluded.grp, idx=excluded.idx, status=excluded.status, "
+               "effective_balance=excluded.effective_balance, updated=excluded.updated",
+               (pubkey, grp, idx, status, eff, ts))
+
+    def add_validator_event(self, ts, grp, pubkey, idx, old, new):
+        self.x("INSERT INTO validator_events VALUES (?,?,?,?,?,?)", (ts, grp, pubkey, idx, old, new))
+
+    # --- epochs ---
+    def save_liveness(self, epoch, grp, ts, active, live, missed):
+        self.x("INSERT INTO epochs(epoch, grp, ts, active, live, missed) VALUES (?,?,?,?,?,?) "
+               "ON CONFLICT(epoch, grp) DO UPDATE SET active=excluded.active, live=excluded.live, "
+               "missed=excluded.missed", (epoch, grp, ts, active, live, json.dumps(missed)))
+
+    def save_rewards(self, epoch, grp, ts, actual, ideal):
+        self.x("INSERT INTO epochs(epoch, grp, ts, actual_gwei, ideal_gwei) VALUES (?,?,?,?,?) "
+               "ON CONFLICT(epoch, grp) DO UPDATE SET actual_gwei=excluded.actual_gwei, "
+               "ideal_gwei=excluded.ideal_gwei", (epoch, grp, ts, actual, ideal))
+
+    def save_proposal(self, slot, ts, grp, idx, status):
+        self.x("INSERT OR REPLACE INTO proposals VALUES (?,?,?,?,?)", (slot, ts, grp, idx, status))
+
+    # --- maintenance ---
+    def prune(self, retention_days):
+        cutoff = int(time.time()) - retention_days * 86400
+        for table in ("client_samples", "epochs", "proposals", "validator_events"):
+            self.db.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
+        self.db.execute("DELETE FROM incidents WHERE closed IS NOT NULL AND closed < ?", (cutoff,))
+        self.db.commit()

@@ -1,0 +1,174 @@
+import json
+import os
+import tempfile
+import time
+import unittest
+
+from node_monitor.config import ClientPair, Config, ValidatorGroup
+from node_monitor.main import Monitor
+from node_monitor.notify import _split
+from node_monitor.report import build_report
+from node_monitor.store import Store
+from node_monitor.validators import discover_pubkeys
+from tests.fake_node import FakeNode
+
+
+def pk(n):
+    return "0x" + f"{n:02x}" * 48
+
+
+class Recorder:
+    def __init__(self):
+        self.msgs = []
+
+    def send(self, level, title, text, html=None, is_report=False):
+        self.msgs.append((level, title, text, html))
+
+    def levels(self):
+        return [m[0] for m in self.msgs]
+
+    def clear(self):
+        self.msgs = []
+
+
+def write_keystores(root, keys):
+    """Lighthouse-style layout: validators/<pubkey>/voting-keystore.json."""
+    for k in keys:
+        d = os.path.join(root, "lighthouse", "validators", k)
+        os.makedirs(d)
+        with open(os.path.join(d, "voting-keystore.json"), "w") as f:
+            json.dump({"pubkey": k[2:], "crypto": {"checksum": {"message": "ab" * 32}}, "version": 4}, f)
+
+
+class MonitorTest(unittest.TestCase):
+    def setUp(self):
+        genesis = int(time.time()) - 1000 * 384 - 20 * 12  # mid-epoch 1000
+        self.primary = FakeNode(genesis)
+        self.fallback = FakeNode(genesis)
+        self.tmp = tempfile.mkdtemp()
+        rp_keys = [pk(1), pk(2), pk(3), pk(4)]
+        write_keystores(os.path.join(self.tmp, "rp1"), rp_keys)
+        with open(os.path.join(self.tmp, "hd_keys.txt"), "w") as f:
+            f.write(f"Validator pubkey: {pk(9)}\n")
+        vals = {pk(1): (101, "active_ongoing", 32 * 10**9), pk(2): (102, "active_ongoing", 32 * 10**9),
+                pk(3): (103, "active_ongoing", 32 * 10**9), pk(4): (104, "withdrawal_done", 0),
+                pk(9): (109, "active_ongoing", 32 * 10**9)}
+        for n in (self.primary, self.fallback):
+            n.validators = dict(vals)
+        cfg = Config(check_interval=60, database=":memory:")
+        cfg.clients = [ClientPair("ecc", "primary", self.primary.url, self.primary.url),
+                       ClientPair("hd", "fallback", self.fallback.url, self.fallback.url)]
+        cfg.groups = [ValidatorGroup("rp1", keys_dir=os.path.join(self.tmp, "rp1")),
+                      ValidatorGroup("hd", keys_command=f"cat {self.tmp}/hd_keys.txt")]
+        self.cfg = cfg
+        self.rec = Recorder()
+        self.mon = Monitor(cfg, store=Store(":memory:"), notifier=self.rec)
+        self.mon.ensure_clock()
+        self.mon.store.set("next_report", 2**40)  # no report during tests
+
+    def tearDown(self):
+        self.primary.stop()
+        self.fallback.stop()
+
+    def test_discovery_from_dir_and_command(self):
+        keys = discover_pubkeys(self.cfg.groups[0])
+        self.assertEqual(keys, {pk(1), pk(2), pk(3), pk(4)})
+        self.assertEqual(discover_pubkeys(self.cfg.groups[1]), {pk(9)})
+
+    def test_client_incident_lifecycle(self):
+        now = int(time.time())
+        self.mon.check_clients(now)
+        self.assertEqual(self.rec.msgs, [])
+        self.primary.head_lag = 8
+        self.mon.check_clients(now + 60)
+        self.assertEqual(self.rec.msgs, [], "debounce: one failing check must not alert")
+        self.mon.check_clients(now + 120)
+        self.assertEqual(self.rec.levels(), ["warning"])
+        self.assertIn("8 slots behind", self.rec.msgs[0][1])
+        self.primary.down = True
+        self.fallback.down = True
+        self.mon.check_clients(now + 180)
+        self.mon.check_clients(now + 240)
+        self.assertIn("critical", self.rec.levels())
+        self.primary.down = self.fallback.down = False
+        self.primary.head_lag = 0
+        self.rec.clear()
+        self.mon.check_clients(now + 300)
+        titles = [m[1] for m in self.rec.msgs]
+        self.assertTrue(any(t.startswith("RESOLVED") for t in titles), titles)
+        self.assertTrue(all(m[0] == "resolved" for m in self.rec.msgs))
+
+    def test_validators_and_duties(self):
+        now = int(time.time())
+        self.mon.check_clients(now)
+        self.mon.refresh_validators(now, force=True)
+        statuses = {v["idx"]: v["status"] for v in self.mon.store.validators()}
+        self.assertEqual(statuses[104], "withdrawal_done")
+        self.assertEqual(len(statuses), 5)
+
+        clock = self.mon.clock
+        def at_epoch(e):  # a time 20 slots into epoch e
+            return clock.slot_time(e * 32 + 20)
+
+        e = clock.epoch()
+        # Epoch e-1: one validator of rp1 missed; also a missed and a successful proposal
+        self.primary.not_live = {102}
+        self.primary.duties = {e - 1: [((e - 1) * 32 + 5, 101), ((e - 1) * 32 + 9, 109)]}
+        self.primary.missed_slots = {(e - 1) * 32 + 5}
+        self.mon.check_epochs(at_epoch(e))
+        lv = self.rec.levels()
+        self.assertIn("critical", lv)          # missed proposal
+        self.assertIn("info", lv)              # block proposed
+        self.assertNotIn("warning", lv)        # missed attestation needs 2 epochs
+        self.rec.clear()
+        self.mon.check_epochs(at_epoch(e + 1))
+        self.assertEqual(self.rec.levels(), ["warning"])
+        self.assertIn("1/3", self.rec.msgs[0][1])
+        # whole group down -> escalation to critical
+        self.primary.not_live = {101, 102, 103}
+        self.rec.clear()
+        self.mon.check_epochs(at_epoch(e + 2))
+        self.assertEqual(self.rec.levels(), ["critical"])
+        self.assertTrue(self.rec.msgs[0][1].startswith("ESCALATED"))
+        self.primary.not_live = set()
+        self.rec.clear()
+        self.mon.check_epochs(at_epoch(e + 3))
+        self.assertEqual(self.rec.levels(), ["resolved"])
+        # processing the same epoch twice does nothing
+        self.rec.clear()
+        self.mon.check_epochs(at_epoch(e + 3) + 30)
+        self.assertEqual(self.rec.msgs, [])
+
+        rows = self.mon.store.q("SELECT * FROM epochs WHERE grp='rp1' AND ideal_gwei IS NOT NULL")
+        self.assertTrue(rows)
+
+        # status change: validator exits
+        for n in (self.primary, self.fallback):
+            n.validators[pk(3)] = (103, "exited_unslashed", 32 * 10**9)
+        self.mon.check_clients(now)
+        self.mon.refresh_validators(now + 10, force=True)
+        self.assertTrue(any("active_ongoing → exited_unslashed" in m[1] for m in self.rec.msgs))
+
+        # report renders
+        text, html = build_report(self.mon.store, self.cfg, now=at_epoch(e + 4))
+        self.assertIn("VALIDATORS", text)
+        self.assertIn("rp1: 2 active, 2 exited", text)
+        self.assertNotIn("SLASHED", text)
+        self.assertIn("58.33%", text)  # 7 live of 12 validator-epochs
+        self.assertIn("<table", html)
+        out = os.environ.get("REPORT_OUT")
+        if out:
+            with open(out + ".txt", "w") as f:
+                f.write(text)
+            with open(out + ".html", "w") as f:
+                f.write(html)
+
+    def test_split(self):
+        text = "\n".join("line %d" % i for i in range(1000))
+        chunks = _split(text, 1900)
+        self.assertTrue(all(len(c) < 1900 for c in chunks))
+        self.assertEqual("\n".join(chunks), text)
+
+
+if __name__ == "__main__":
+    unittest.main()

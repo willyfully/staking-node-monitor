@@ -172,6 +172,10 @@ class MonitorTest(unittest.TestCase):
         self.assertNotIn("SLASHED", text)
         self.assertIn("rp1: 2 active", text)
         self.assertIn("<table", html)
+        self.assertIn("ALERT THRESHOLDS", text)
+        self.assertIn("Disk space: warning at 85%, critical at 95%", text)
+        self.assertIn("Offline after 2 missed attestations in a row", text)
+        self.assertIn("<h3>Alert thresholds</h3>", html)
         out = os.environ.get("REPORT_OUT")
         if out:
             with open(out + ".txt", "w") as f:

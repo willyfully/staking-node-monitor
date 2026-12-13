@@ -167,8 +167,43 @@ def build_report(store, cfg, now=None):
         headline = "All good: no open incidents"
     data = {"headline": headline, "now": now, "clients": clients_table, "hosts": hosts_table, "groups": groups_table,
             "incidents": [dict(i) for i in incidents],
-            "coverage": coverage, "explorer": cfg.explorer_url}
+            "coverage": coverage, "explorer": cfg.explorer_url,
+            "thresholds": threshold_lines(cfg)}
     return render_text(data), render_html(data)
+
+
+def threshold_lines(cfg):
+    """The alert thresholds in force, grouped, in plain words."""
+    t = cfg.thresholds
+    n_client = t.fail_checks_before_alert * cfg.check_interval
+    n_host = t.host_checks_before_alert * cfg.check_interval
+    return [
+        ("Clients", [
+            f"Consensus: head more than {t.cc_max_head_lag_slots} slots behind, fewer than "
+            f"{t.cc_min_peers} peers, syncing, optimistic or execution client offline",
+            f"Execution: latest block older than {t.ec_max_head_age_seconds}s, fewer than "
+            f"{t.ec_min_peers} peers, or syncing",
+            f"Alert after {t.fail_checks_before_alert} failed checks in a row (~{n_client // 60} min)",
+        ]),
+        ("Machines", [
+            f"Disk space: warning at {t.disk_warning_pct:.0f}%, critical at {t.disk_critical_pct:.0f}%",
+            f"Memory above {t.mem_max_pct:.0f}%, swap above {t.swap_max_pct:.0f}%",
+            f"CPU iowait above {t.iowait_max_pct:.0f}%, disk I/O busy above {t.disk_util_max_pct:.0f}%, "
+            f"load above {t.load_per_cpu_max:g} per CPU",
+            f"CPU above {t.cpu_temp_max_c:.0f}°C, disk above {t.disk_temp_max_c:.0f}°C",
+            f"Clock offset above {t.clock_max_offset_ms:.0f} ms or clock not synchronised",
+            f"Alert after {t.host_checks_before_alert} checks in a row (~{n_host // 60} min)",
+        ]),
+        ("Validators", [
+            f"Offline after {t.missed_epochs_before_alert} missed attestations in a row; "
+            "isolated misses are only reported here",
+            "Missed block proposal or slashing: critical alert",
+        ]),
+        ("Reminders", [
+            f"Critical alerts repeated every {t.reminder_hours:g} h while they last"
+            if t.reminder_hours else "Critical alerts are not repeated",
+        ]),
+    ]
 
 
 def _ts(ts):
@@ -287,7 +322,12 @@ def render_text(d):
         out.append("No incidents.")
     if d["coverage"] is not None:
         out += ["", f"Monitor coverage (24h): {d['coverage']:.1f}% of expected checks"]
-    out += ["", "Trend: 24h compared with the 7-day value (▲ better, ▼ worse)."]
+    out += ["", "Trend: 24h compared with the 7-day value (▲ better, ▼ worse).",
+            "p95: 95th percentile, the value not exceeded 95% of the time.", "",
+            "ALERT THRESHOLDS", "=" * len(header)]
+    for title, lines in d["thresholds"]:
+        out.append(title)
+        out += [f"  - {line}" for line in lines]
     return "\n".join(out)
 
 
@@ -334,6 +374,11 @@ def render_html(d):
     parts.append("</ul>")
     if d["coverage"] is not None:
         parts.append(f"<p style='color:#5f6368'>Monitor coverage (24h): {d['coverage']:.1f}% of expected "
-                     "checks. Trend: 24h compared with the 7-day value.</p>")
+                     "checks. Trend: 24h compared with the 7-day value. p95: 95th percentile, the value "
+                     "not exceeded 95% of the time.</p>")
+    parts.append("<h3>Alert thresholds</h3>")
+    for title, lines in d["thresholds"]:
+        parts.append(f"<b>{e(title)}</b><ul style='margin:4px 0 10px 0;color:#3c4043'>"
+                     + "".join(f"<li>{e(line)}</li>" for line in lines) + "</ul>")
     parts.append("</div>")
     return "".join(parts)

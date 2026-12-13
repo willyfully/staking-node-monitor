@@ -228,7 +228,8 @@ class MonitorTest(unittest.TestCase):
                               1_000_000_000_000 - day * 50_000_000_000, 50.0 + day * 2.5))
         text, html = build_report(self.mon.store, self.cfg, now=now + 100)
         self.assertIn("MACHINES", text)
-        self.assertIn("+50.0 GB/day", text)
+        self.assertIn("Disk (system, /): ", text)
+        self.assertIn("growth +50.0 GB/day over 7 days", text)
         self.assertIn("full in ~13 days", text)
         self.assertIn("75°C", text)          # disk temperature max over the window
         out = os.environ.get("REPORT_OUT")

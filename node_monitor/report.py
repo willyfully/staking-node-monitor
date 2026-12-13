@@ -294,8 +294,9 @@ def _host_rows(h):
 def _disk_line(d):
     growth = "n/a" if d["growth_gb_day"] is None else f"{d['growth_gb_day']:+.1f} GB/day"
     full = "" if d["days_to_full"] is None else f", full in ~{d['days_to_full']:.0f} days"
-    return (f"{d['mount']}: {d['used_pct']:.0f}% used, {d['free_gb']:.0f} of {d['size_gb']:.0f} GB free, "
-            f"{growth} (7d){full}")
+    name = "Disk (system, /)" if d["mount"] == "/" else f"Disk {d['mount']}"
+    return (f"{name}: {d['used_pct']:.0f}% used, {d['free_gb']:.0f} of {d['size_gb']:.0f} GB free, "
+            f"growth {growth} over 7 days{full}")
 
 
 def _counts(g):

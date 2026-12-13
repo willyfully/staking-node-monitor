@@ -33,9 +33,7 @@ from a client, a validator client or an overloaded machine. When an incident end
 
 Noise control: a client must fail several checks in a row before an alert (default 2),
 a machine resource 5 checks (about 5 minutes), missed attestations must appear in several
-recent epochs,
-Critical alerts are
-repeated every few hours while they last (default 6 h).
+recent epochs. Critical alerts are repeated every few hours while they last (default 6 h).
 
 ### Block rewards
 

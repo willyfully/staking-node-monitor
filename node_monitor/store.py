@@ -105,7 +105,8 @@ class Store:
         self.db.executescript(SCHEMA)
         added = [("proposals", "cl_gwei INTEGER"), ("proposals", "el_gwei INTEGER"),
                  ("proposals", "el_source TEXT"), ("host_samples", "cpu_temp REAL"),
-                 ("host_samples", "disk_temp REAL")]
+                 ("host_samples", "disk_temp REAL"),
+                 ("epochs", "missed_chain TEXT")]
         for table, col in added:
             try:  # columns added in a later version
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
@@ -181,10 +182,23 @@ class Store:
                "ON CONFLICT(epoch, grp) DO UPDATE SET active=excluded.active, live=excluded.live, "
                "missed=excluded.missed", (epoch, grp, ts, active, live, json.dumps(missed)))
 
-    def save_rewards(self, epoch, grp, ts, actual, ideal):
-        self.x("INSERT INTO epochs(epoch, grp, ts, actual_gwei, ideal_gwei) VALUES (?,?,?,?,?) "
+    def save_rewards(self, epoch, grp, ts, actual, ideal, missed_chain):
+        self.x("INSERT INTO epochs(epoch, grp, ts, actual_gwei, ideal_gwei, missed_chain) VALUES (?,?,?,?,?,?) "
                "ON CONFLICT(epoch, grp) DO UPDATE SET actual_gwei=excluded.actual_gwei, "
-               "ideal_gwei=excluded.ideal_gwei", (epoch, grp, ts, actual, ideal))
+               "ideal_gwei=excluded.ideal_gwei, missed_chain=excluded.missed_chain",
+               (epoch, grp, ts, actual, ideal, json.dumps(missed_chain)))
+
+    def epoch_misses(self, grp, first_epoch, last_epoch):
+        """[(epoch, active, [missed indices])] using on-chain results when known, else liveness."""
+        rows = self.q("SELECT epoch, active, missed, missed_chain FROM epochs WHERE grp=? AND epoch>=? "
+                      "AND epoch<=? ORDER BY epoch", (grp, first_epoch, last_epoch))
+        out = []
+        for r in rows:
+            raw = r["missed_chain"] if r["missed_chain"] is not None else r["missed"]
+            if raw is None:
+                continue
+            out.append((r["epoch"], r["active"], json.loads(raw)))
+        return out
 
     def save_proposal(self, slot, ts, grp, idx, status, cl_gwei=None, el_gwei=None, el_source=None):
         self.x("INSERT OR REPLACE INTO proposals(slot, ts, grp, validator_index, status, cl_gwei, el_gwei, "

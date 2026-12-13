@@ -1,6 +1,7 @@
 """Daily report: 24h / 7d / 30d statistics, rendered as plain text and HTML."""
 
 import html
+import json
 import time
 from datetime import datetime, timezone
 
@@ -37,12 +38,18 @@ def client_stats(store, client, kind, start, end):
 
 
 def group_stats(store, grp, start, end):
-    r = store.q("SELECT SUM(active) a, SUM(live) l, SUM(actual_gwei) act, SUM(ideal_gwei) ide, "
-                "COUNT(active) n FROM epochs WHERE grp=? AND ts>=? AND ts<=?", (grp, start, end))[0]
+    r = store.q("SELECT SUM(actual_gwei) act, SUM(ideal_gwei) ide, COUNT(active) n FROM epochs "
+                "WHERE grp=? AND ts>=? AND ts<=?", (grp, start, end))[0]
     st = {"epochs": r["n"] or 0}
-    if r["a"]:
-        st["attestation_rate"] = 100.0 * r["l"] / r["a"]
-        st["missed"] = r["a"] - r["l"]
+    duties = missed = 0
+    for row in store.q("SELECT active, missed, missed_chain FROM epochs WHERE grp=? AND ts>=? AND ts<=? "
+                       "AND active IS NOT NULL", (grp, start, end)):
+        raw = row["missed_chain"] if row["missed_chain"] is not None else row["missed"]
+        duties += row["active"]
+        missed += len(json.loads(raw or "[]"))
+    if duties:
+        st["attestation_rate"] = 100.0 * (duties - missed) / duties
+        st["missed"] = missed
     if r["ide"]:
         st["effectiveness"] = 100.0 * r["act"] / r["ide"]
     if r["act"] is not None:

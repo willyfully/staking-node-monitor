@@ -19,7 +19,8 @@ It answers three questions:
 | Consensus client | `/eth/v1/node/syncing`, `/peer_count`, `/version` | API unreachable, syncing, head lagging behind the wall clock, optimistic mode, execution client offline, low peers |
 | Execution client | `eth_syncing`, latest block, `net_peerCount`, `web3_clientVersion` | RPC unreachable, syncing, latest block too old, low peers |
 | All pairs at once | — | **critical** when no healthy consensus (or execution) client is left |
-| Attestations | `/eth/v1/validator/liveness/{epoch}` | validators not seen attesting for N epochs in a row (**critical** when a large share of a group is affected, which usually means a validator client is down) |
+| Missed attestations | `/eth/v1/beacon/rewards/attestations/{epoch}` | misses in N of the last W epochs (default 2 of 4). A miss means the attestation was not included in time, as on beaconcha.in. The alert lists every validator involved with its count, a running total follows every hour while it lasts, and the recovery message gives the full total |
+| Validator client down | `/eth/v1/validator/liveness/{epoch}` | **critical** when most of a group is not seen attesting for 2 epochs in a row (fast, gossip-based) |
 | Effectiveness | `/eth/v1/beacon/rewards/attestations/{epoch}` | used in reports (actual vs ideal head/target/source rewards) |
 | Upcoming duties | proposer duties, sync committee duties | info when a block proposal is assigned (with its expected time) and when a validator is selected for a sync committee (with start and end times) |
 | Block proposals | proposer duties + block headers | **critical** on a missed proposal; info on success with the **reward earned** |
@@ -31,8 +32,9 @@ and machines at that moment, so you can tell at once whether a missed attestatio
 from a client, a validator client or an overloaded machine. When an incident ends you get a recovery message with its duration.
 
 Noise control: a client must fail several checks in a row before an alert (default 2),
-a machine resource 5 checks (about 5 minutes),
-and an attestation problem must last several epochs (default 2). Critical alerts are
+a machine resource 5 checks (about 5 minutes), missed attestations must appear in several
+recent epochs,
+Critical alerts are
 repeated every few hours while they last (default 6 h).
 
 ### Block rewards

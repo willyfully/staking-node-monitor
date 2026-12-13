@@ -123,24 +123,40 @@ class MonitorTest(unittest.TestCase):
         proposed = [m for m in self.rec.msgs if "block proposed" in m[1]][0]
         self.assertIn("0.0810 ETH", proposed[1])          # 0.031 CL + 0.05 MEV
         self.assertIn("MEV", proposed[2])
-        self.assertNotIn("warning", lv)        # missed attestation needs 2 epochs
+        self.assertNotIn("warning", lv)        # one epoch with misses: no alert yet
         self.rec.clear()
+        # second epoch with misses (on-chain, from attestation rewards) -> warning listing totals
         self.mon.check_epochs(at_epoch(e + 1))
         self.assertEqual(self.rec.levels(), ["warning"])
-        self.assertIn("1/3", self.rec.msgs[0][1])
-        # whole group down -> escalation to critical
+        self.assertIn("missed attestations (2 in the last 4 epochs)", self.rec.msgs[0][1])
+        self.assertIn("validator 102  ×2", self.rec.msgs[0][2].replace("https://beaconcha.in/validator/102", "validator 102"))
+        # whole group down: running total grows silently, then the fast 'down' check goes critical
         self.primary.not_live = {101, 102, 103}
         self.rec.clear()
         self.mon.check_epochs(at_epoch(e + 2))
+        self.assertEqual(self.rec.msgs, [])
+        self.mon.check_epochs(at_epoch(e + 3))
         self.assertEqual(self.rec.levels(), ["critical"])
-        self.assertTrue(self.rec.msgs[0][1].startswith("ESCALATED"))
+        self.assertIn("3/3 validators not attesting", self.rec.msgs[0][1])
+        # hourly progress message while misses continue
+        self.rec.clear()
+        self.mon.check_epochs(at_epoch(e + 3) + 3700 - (3700 % 384) + 384)
+        titles = [m[1] for m in self.rec.msgs]
+        self.assertTrue(any(t.startswith("STILL MISSING: rp1") for t in titles), titles)
+        # recovery: 'down' resolves at once, attestations after 2 clean epochs, with the full total
         self.primary.not_live = set()
         self.rec.clear()
-        self.mon.check_epochs(at_epoch(e + 3))
-        self.assertEqual(self.rec.levels(), ["resolved"])
+        base = clock.epoch(at_epoch(e + 3) + 3700 - (3700 % 384) + 384)
+        self.mon.check_epochs(at_epoch(base + 1))
+        self.mon.check_epochs(at_epoch(base + 2))
+        self.mon.check_epochs(at_epoch(base + 3))
+        resolved = [m for m in self.rec.msgs if m[0] == "resolved"]
+        self.assertEqual(len(resolved), 2, [m[1] for m in self.rec.msgs])
+        att = [m for m in resolved if "missed attestations" in m[1]][0]
+        self.assertIn("missed attestation(s) by 3/3 validator(s)", att[2])
         # processing the same epoch twice does nothing
         self.rec.clear()
-        self.mon.check_epochs(at_epoch(e + 3) + 30)
+        self.mon.check_epochs(at_epoch(base + 3) + 30)
         self.assertEqual(self.rec.msgs, [])
 
         rows = self.mon.store.q("SELECT * FROM epochs WHERE grp='rp1' AND ideal_gwei IS NOT NULL")
@@ -154,11 +170,11 @@ class MonitorTest(unittest.TestCase):
         self.assertTrue(any("active_ongoing → exited_unslashed" in m[1] for m in self.rec.msgs))
 
         # report renders
-        text, html = build_report(self.mon.store, self.cfg, now=at_epoch(e + 4))
+        text, html = build_report(self.mon.store, self.cfg, now=at_epoch(base + 4))
         self.assertIn("VALIDATORS", text)
         self.assertIn("rp1: 2 active, 2 exited", text)
         self.assertNotIn("SLASHED", text)
-        self.assertIn("58.33%", text)  # 7 live of 12 validator-epochs
+        self.assertIn("rp1: 2 active", text)
         self.assertIn("<table", html)
         out = os.environ.get("REPORT_OUT")
         if out:

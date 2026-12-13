@@ -63,6 +63,16 @@ class IncidentTracker:
                 self.notifier.send("resolved", f"RESOLVED: {inc['title']}",
                                    f"Resolved after {duration}.\n\n{details}".rstrip())
 
+    def update(self, key, severity, title, details, every_seconds, now=None):
+        """Send a progress message for an open incident, at most every `every_seconds`."""
+        now = now or int(time.time())
+        inc = self.open.get(key)
+        if inc is None or now - inc["last_notified"] < every_seconds:
+            return
+        self.notifier.send(severity, title, details)
+        inc["last_notified"] = now
+        self.store.update_incident(inc["id"], last_notified=now)
+
     def event(self, severity, title, details, key="event", now=None):
         """One-off event (e.g. missed proposal): logged as an instantly closed incident."""
         now = now or int(time.time())

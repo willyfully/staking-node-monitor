@@ -138,23 +138,33 @@ def check_liveness(beacon, store, epoch, now=None):
 
 
 def check_rewards(beacon, store, epoch, now=None):
-    """Attestation effectiveness: actual vs ideal head+target+source rewards."""
+    """Attestation effectiveness (actual vs ideal head+target+source rewards) and on-chain
+    misses: validators with no positive head, target or source reward, i.e. whose attestation
+    was not included in time (what explorers such as beaconcha.in report as missed).
+    Returns {group: [missed indices]}."""
     now = now or int(time.time())
+    result = {}
     for grp, vals in attesting_by_group(store).items():
         indices = [v["idx"] for v in vals]
         data = beacon.attestation_rewards(epoch, indices)
         ideal_by_eb = {int(i["effective_balance"]): i for i in data["ideal_rewards"]}
         eb_by_idx = {v["idx"]: v["effective_balance"] or 0 for v in vals}
         actual = ideal = 0
+        missed = []
         for t in data["total_rewards"]:
             idx = int(t["validator_index"])
-            actual += sum(int(t.get(k, 0)) for k in ("head", "target", "source"))
+            parts = [int(t.get(k, 0)) for k in ("head", "target", "source")]
+            actual += sum(parts)
+            if all(v <= 0 for v in parts):
+                missed.append(idx)
             eb = eb_by_idx.get(idx, 0)
             candidates = [b for b in ideal_by_eb if b <= eb]
             if candidates:
                 ib = ideal_by_eb[max(candidates)]
                 ideal += sum(int(ib.get(k, 0)) for k in ("head", "target", "source"))
-        store.save_rewards(epoch, grp, now, actual, ideal)
+        store.save_rewards(epoch, grp, now, actual, ideal, sorted(missed))
+        result[grp] = sorted(missed)
+    return result
 
 
 def execution_reward(beacon, ec, slot):

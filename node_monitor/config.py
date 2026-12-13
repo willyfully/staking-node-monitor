@@ -38,6 +38,8 @@ class Thresholds:
     ec_max_head_age_seconds: int = 60
     ec_min_peers: int = 10
     missed_epochs_before_alert: int = 2
+    missed_window_epochs: int = 4
+    missed_update_minutes: int = 60
     critical_missed_ratio: float = 0.5
     reminder_hours: float = 6.0
     retention_days: int = 90

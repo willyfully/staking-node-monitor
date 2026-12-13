@@ -248,18 +248,15 @@ class Monitor:
         except ApiError as e:
             log.warning("Liveness check failed for epoch %s: %s", target, e)
             liveness = {}
+        # Fast check (previous epoch, gossip-based): most of a group silent = VC or beacon node down.
         for grp, (active, missed) in liveness.items():
             ratio = len(missed) / active if active else 0
-            links = "\n".join(f"  {self.link('validator', i) or f'validator {i}'}" for i in missed[:20])
-            more = f"\n  … and {len(missed) - 20} more" if len(missed) > 20 else ""
-            details = (f"Group {grp}, epoch {target}: {len(missed)}/{active} validators "
-                       f"not seen attesting.\n{links}{more}\n\nCurrent state:\n"
-                       + "\n".join(self.status_lines()))
+            down = bool(missed) and ratio >= self.th.critical_missed_ratio
             self.tracker.observe(
-                f"validators:{grp}:attestations", bool(missed),
-                severity="critical" if ratio >= self.th.critical_missed_ratio else "warning",
-                title=f"{grp}: missed attestations ({len(missed)}/{active} in epoch {target})",
-                details=details if missed else f"Group {grp}: all {active} validators attesting.",
+                f"validators:{grp}:down", down, severity="critical",
+                title=f"{grp}: {len(missed)}/{active} validators not attesting (validator client down?)",
+                details=(f"Group {grp}, epoch {target}: {len(missed)}/{active} validators not seen attesting."
+                         f"\n{self.validator_list(missed)}\n\nCurrent state:\n" + "\n".join(self.status_lines())),
                 fail_threshold=self.th.missed_epochs_before_alert, now=now)
 
         try:
@@ -290,7 +287,10 @@ class Monitor:
         try:
             check_rewards(beacon, self.store, target - 1, now)
         except (ApiError, KeyError, ValueError) as e:
-            log.warning("Attestation rewards unavailable for epoch %s: %s", target - 1, e)
+            log.warning("Attestation rewards unavailable for epoch %s: %s (using liveness)", target - 1, e)
+        # Missed attestations, judged on epoch target-1 (on-chain inclusion when available).
+        for g in self.cfg.groups:
+            self.evaluate_attestations(g.name, target - 1, now)
 
     def check_upcoming(self, now):
         """Announce newly assigned block proposals and sync committee duties (once per epoch)."""
@@ -340,6 +340,56 @@ class Monitor:
                     "It must sign every slot during this time: keep the validator client and its "
                     f"beacon node online.\n{self.link('validator', idx)}".rstrip())
         self.store.set("notified_sync", sorted(seen, key=lambda k: int(k.split(":")[0]))[-200:])
+
+    def validator_list(self, indices, counts=None, limit=25):
+        items = []
+        for i in indices[:limit]:
+            label = self.link("validator", i) or f"validator {i}"
+            items.append(f"  {label}" + (f"  ×{counts[i]}" if counts else ""))
+        if len(indices) > limit:
+            items.append(f"  … and {len(indices) - limit} more")
+        return "\n".join(items)
+
+    def miss_summary(self, grp, first_epoch, last_epoch):
+        rows = self.store.epoch_misses(grp, first_epoch, last_epoch)
+        counts = {}
+        for _, _, missed in rows:
+            for i in missed:
+                counts[i] = counts.get(i, 0) + 1
+        total = sum(counts.values())
+        epochs_hit = sum(1 for _, _, m in rows if m)
+        active = max((a or 0 for _, a, _ in rows), default=0)
+        ordered = sorted(counts, key=lambda i: (-counts[i], i))
+        text = (f"Epochs {first_epoch}–{last_epoch}: {total} missed attestation(s) by "
+                f"{len(counts)}/{active} validator(s), in {epochs_hit}/{len(rows)} epoch(s).")
+        if ordered:
+            text += "\nMissed attestations per validator:\n" + self.validator_list(ordered, counts)
+        return text, total
+
+    def evaluate_attestations(self, grp, epoch, now):
+        """Alert when misses occur in at least N of the last W epochs; keep a running total
+        while the incident lasts, send it every hour, and in the recovery message."""
+        key = f"validators:{grp}:attestations"
+        window = self.th.missed_window_epochs
+        rows = self.store.epoch_misses(grp, epoch - window + 1, epoch)
+        if not rows or rows[-1][0] != epoch:
+            return  # no data for this epoch
+        hit = sum(1 for _, _, m in rows if m)
+        inc = self.tracker.open.get(key)
+        if inc:  # ongoing: resolved after 2 clean epochs in a row
+            failing = any(m for _, _, m in rows[-2:])
+        else:
+            failing = hit >= self.th.missed_epochs_before_alert
+        first = self.clock.epoch(inc["opened"]) - window if inc else epoch - window + 1
+        summary, total = self.miss_summary(grp, first, epoch)
+        state = "\n\nCurrent state:\n" + "\n".join(self.status_lines())
+        self.tracker.observe(
+            key, failing, severity="warning",
+            title=f"{grp}: missed attestations ({total} in the last {window} epochs)",
+            details=summary + state, fail_threshold=1, now=now)
+        if inc and failing:
+            self.tracker.update(key, "warning", f"STILL MISSING: {grp}: {total} missed attestations so far",
+                                summary + state, self.th.missed_update_minutes * 60, now=now)
 
     # ---------- report ----------
     def next_report_time(self, now):

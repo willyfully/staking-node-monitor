@@ -42,14 +42,23 @@ class Notifier:
             msg.attach(MIMEText(text, "plain", "utf-8"))
             if html:
                 msg.attach(MIMEText(html, "html", "utf-8"))
-            with smtplib.SMTP(self.email.smtp_server, self.email.smtp_port, timeout=30) as s:
-                if self.email.use_starttls:
+            if self.email.security == "ssl":
+                smtp = smtplib.SMTP_SSL(self.email.smtp_server, self.email.smtp_port, timeout=30)
+            else:
+                smtp = smtplib.SMTP(self.email.smtp_server, self.email.smtp_port, timeout=30)
+            with smtp as s:
+                if self.email.security == "starttls":
                     s.starttls()
                 if self.email.username:
                     s.login(self.email.username, self.email.password)
                 s.send_message(msg)
         except Exception as e:  # never let a notification failure stop monitoring
-            log.error("Email failed: %s", e)
+            hint = ""
+            if isinstance(e, smtplib.SMTPServerDisconnected) and self.email.security != "ssl":
+                hint = " (port 465 needs security = ssl)"
+            elif isinstance(e, smtplib.SMTPAuthenticationError):
+                hint = " (check username/password; Gmail and others need an app password)"
+            log.error("Email failed: %s: %s%s", type(e).__name__, e, hint)
 
     def _discord(self, level, subject, text):
         mention = self.discord.critical_mention if level == "critical" else ""

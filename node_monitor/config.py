@@ -59,7 +59,7 @@ class EmailConfig:
     enabled: bool = False
     smtp_server: str = ""
     smtp_port: int = 587
-    use_starttls: bool = True
+    security: str = "starttls"  # starttls (port 587), ssl (port 465) or none
     username: str = ""
     password: str = ""
     sender: str = ""
@@ -93,6 +93,18 @@ class Config:
     clients: list = field(default_factory=list)
     groups: list = field(default_factory=list)
     hosts: list = field(default_factory=list)
+
+
+def _security(section):
+    value = section.get("security", "").strip().lower()
+    if not value:  # older configs: use_starttls; port 465 always means implicit TLS
+        if section.getint("smtp_port", 587) == 465:
+            value = "ssl"
+        else:
+            value = "starttls" if section.getboolean("use_starttls", True) else "none"
+    if value not in ("starttls", "ssl", "none"):
+        raise ValueError("[email] security must be starttls, ssl or none")
+    return value
 
 
 def _levels(value):
@@ -143,7 +155,7 @@ def load_config(path):
             enabled=e.getboolean("enabled", False),
             smtp_server=e.get("smtp_server", ""),
             smtp_port=e.getint("smtp_port", 587),
-            use_starttls=e.getboolean("use_starttls", True),
+            security=_security(e),
             username=e.get("username", ""),
             password=e.get("password", ""),
             sender=e.get("from", e.get("username", "")),

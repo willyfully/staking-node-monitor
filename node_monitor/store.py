@@ -97,7 +97,7 @@ class Store:
             if folder:
                 os.makedirs(folder, exist_ok=True)
             self.db = sqlite3.connect(path)
-        except (PermissionError, sqlite3.OperationalError) as e:
+        except (OSError, sqlite3.OperationalError) as e:
             raise SystemExit(f"Cannot open the database {path}: {e}\n"
                              f"Create the folder and give it to this user:\n"
                              f"  sudo mkdir -p {folder or '.'} && sudo chown $USER: {folder or '.'}") from e

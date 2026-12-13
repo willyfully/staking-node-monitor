@@ -50,6 +50,8 @@ class Thresholds:
     disk_util_max_pct: float = 90.0
     load_per_cpu_max: float = 2.0
     clock_max_offset_ms: float = 100.0
+    cpu_temp_max_c: float = 85.0
+    disk_temp_max_c: float = 70.0
 
 
 @dataclass

@@ -67,7 +67,7 @@ def host_stats(store, host, start, end):
         vals = col(name)
         st[f"avg_{name}"] = sum(vals) / len(vals) if vals else None
         st[f"p95_{name}"] = _p95(vals)
-    for name in ("mem_pct", "swap_pct"):
+    for name in ("mem_pct", "swap_pct", "cpu_temp", "disk_temp"):
         vals = col(name)
         st[f"max_{name}"] = max(vals) if vals else None
     offs = [abs(v) * 1000 for v in col("clock_offset")]
@@ -210,6 +210,8 @@ def _host_rows(h):
          _trend(s["24h"].get("p95_disk_util_pct"), s["7d"].get("p95_disk_util_pct"), higher_is_better=False)),
         ("Memory max", [_num(s[w].get("max_mem_pct"), "{:.0f}%") for w, _ in WINDOWS], ""),
         ("Swap max", [_num(s[w].get("max_swap_pct"), "{:.0f}%") for w, _ in WINDOWS], ""),
+        ("CPU temperature max", [_num(s[w].get("max_cpu_temp"), "{:.0f}°C") for w, _ in WINDOWS], ""),
+        ("Disk temperature max", [_num(s[w].get("max_disk_temp"), "{:.0f}°C") for w, _ in WINDOWS], ""),
         ("Clock offset max", [_num(s[w].get("max_offset_ms"), "{:.0f} ms") for w, _ in WINDOWS], ""),
         ("Exporter reachable", [_pct(s[w].get("reachable")) for w, _ in WINDOWS], ""),
         ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),

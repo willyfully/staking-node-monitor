@@ -177,16 +177,20 @@ class MonitorTest(unittest.TestCase):
         self.assertAlmostEqual(h["disk_util_pct"], 10.0, places=1)
         self.assertEqual(len(h["disks"]), 1)           # tmpfs ignored
         self.assertAlmostEqual(h["disks"][0]["used_pct"], 60.0)
+        self.assertEqual(h["cpu_temp"], 55.0)
+        self.assertEqual(h["disk_temps"], {"nvme0": 48.0, "sda": 38.0})
         self.assertEqual(self.rec.msgs, [])
-        # disk fills to 96% and iowait goes up: alert only after 5 checks
+        # disk fills to 96%, iowait goes up, NVMe overheats: alert only after 5 checks
         self.primary.disk_avail = 80_000_000_000
+        self.primary.nvme_temp = 72.0
         self.primary.cpu_rates = {"idle": 3.0, "iowait": 5.0, "user": 1.5, "system": 0.5}
         for i in range(4):
             self.mon.check_hosts(now + 20 + 10 * i)
         self.assertEqual(self.rec.msgs, [])
         self.mon.check_hosts(now + 60)
         titles = sorted(m[1] for m in self.rec.msgs)
-        self.assertEqual(len(titles), 2, titles)
+        self.assertEqual(len(titles), 3, titles)
+        self.assertTrue(any("disk nvme0 temperature 75°C" in t for t in titles), titles)
         self.assertIn("critical", self.rec.levels())
         self.assertTrue(any("disk / 96% full" in t for t in titles))
         self.assertTrue(any("iowait 50%" in t for t in titles))
@@ -195,11 +199,12 @@ class MonitorTest(unittest.TestCase):
         # recovery + reboot
         self.rec.clear()
         self.primary.disk_avail = 800_000_000_000
+        self.primary.nvme_temp = 45.0
         self.primary.cpu_rates = {"idle": 7.0, "iowait": 0.5, "user": 2.0, "system": 0.5}
         self.primary.boot_time += 3600
         self.mon.check_hosts(now + 70)
         lv = sorted(self.rec.levels())
-        self.assertEqual(lv, ["info", "resolved", "resolved"])
+        self.assertEqual(lv, ["info", "resolved", "resolved", "resolved"])
         # report with disk forecast: simulate 7 days of growth 50 GB/day
         for day in range(8):
             self.mon.store.x("INSERT INTO host_disks VALUES (?,?,?,?,?,?)",
@@ -209,6 +214,7 @@ class MonitorTest(unittest.TestCase):
         self.assertIn("MACHINES", text)
         self.assertIn("+50.0 GB/day", text)
         self.assertIn("full in ~13 days", text)
+        self.assertIn("75°C", text)          # disk temperature max over the window
         out = os.environ.get("REPORT_OUT")
         if out:
             with open(out + "_hosts.txt", "w") as f:

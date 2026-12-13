@@ -29,6 +29,8 @@ class FakeNode:
         self.disk_size = 2_000_000_000_000
         self.disk_avail = 800_000_000_000
         self.boot_time = 1_700_000_000
+        self.cpu_temp = 55.0
+        self.nvme_temp = 45.0
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
@@ -106,7 +108,14 @@ class FakeNode:
                           f'node_disk_io_time_seconds_total{{device="nvme0n1"}} {node.io_time}',
                           'node_disk_io_time_seconds_total{device="loop0"} 5',
                           "node_timex_sync_status 1", "node_timex_offset_seconds 0.002",
-                          f"node_boot_time_seconds {node.boot_time}"]
+                          f"node_boot_time_seconds {node.boot_time}",
+                          'node_hwmon_chip_names{chip="platform_coretemp_0",chip_name="coretemp"} 1',
+                          'node_hwmon_chip_names{chip="nvme_nvme0",chip_name="nvme"} 1',
+                          f'node_hwmon_temp_celsius{{chip="platform_coretemp_0",sensor="temp1"}} {node.cpu_temp}',
+                          f'node_hwmon_temp_celsius{{chip="platform_coretemp_0",sensor="temp2"}} {node.cpu_temp - 5}',
+                          f'node_hwmon_temp_celsius{{chip="nvme_nvme0",sensor="temp1"}} {node.nvme_temp}',
+                          f'node_hwmon_temp_celsius{{chip="nvme_nvme0",sensor="temp2"}} {node.nvme_temp + 3}',
+                          'smartmon_temperature_celsius_raw_value{disk="/dev/sda",type="sat"} 38']
                 body = ("\n".join(lines) + "\n").encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; version=0.0.4")

@@ -97,9 +97,12 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        for col in ("cl_gwei INTEGER", "el_gwei INTEGER", "el_source TEXT"):
+        added = [("proposals", "cl_gwei INTEGER"), ("proposals", "el_gwei INTEGER"),
+                 ("proposals", "el_source TEXT"), ("host_samples", "cpu_temp REAL"),
+                 ("host_samples", "disk_temp REAL")]
+        for table, col in added:
             try:  # columns added in a later version
-                self.db.execute(f"ALTER TABLE proposals ADD COLUMN {col}")
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
             except sqlite3.OperationalError:
                 pass
         self.db.commit()
@@ -128,10 +131,11 @@ class Store:
                 s.get("peers"), s.get("version"), "; ".join(s["problems"])))
 
     def add_host_sample(self, ts, host, s, save_disks):
-        self.x("INSERT INTO host_samples VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        self.x("INSERT INTO host_samples(ts, host, reachable, cpu_pct, iowait_pct, load1, ncpu, mem_pct, "
+               "swap_pct, disk_util_pct, clock_offset, cpu_temp, disk_temp) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (ts, host, int(s["reachable"]), s.get("cpu_pct"), s.get("iowait_pct"), s.get("load1"),
                 s.get("ncpu"), s.get("mem_pct"), s.get("swap_pct"), s.get("disk_util_pct"),
-                s.get("clock_offset")))
+                s.get("clock_offset"), s.get("cpu_temp"), s.get("disk_temp")))
         if save_disks:
             for d in s.get("disks", []):
                 self.x("INSERT INTO host_disks VALUES (?,?,?,?,?,?)",

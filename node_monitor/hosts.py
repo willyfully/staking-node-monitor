@@ -11,7 +11,12 @@ LABEL_RE = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 WANTED = ("node_cpu_seconds_total", "node_load1", "node_memory_MemTotal_bytes",
           "node_memory_MemAvailable_bytes", "node_memory_SwapTotal_bytes", "node_memory_SwapFree_bytes",
           "node_filesystem_size_bytes", "node_filesystem_avail_bytes", "node_disk_io_time_seconds_total",
-          "node_timex_sync_status", "node_timex_offset_seconds", "node_boot_time_seconds")
+          "node_timex_sync_status", "node_timex_offset_seconds", "node_boot_time_seconds",
+          "node_hwmon_temp_celsius", "node_hwmon_chip_names", "node_thermal_zone_temp",
+          "smartmon_temperature_celsius_raw_value")
+CPU_CHIPS = {"coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal"}
+DISK_CHIPS = {"nvme", "drivetemp"}
+CPU_ZONES = {"x86_pkg_temp", "cpu-thermal", "soc-thermal"}
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat"}
 DISK_RE = re.compile(r"^(nvme\d+n\d+|sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|md\d+)$")
 
@@ -80,6 +85,8 @@ def snapshot(metrics, prev, now):
     s["time_synced"] = None if sync is None else bool(sync)
     s["clock_offset"] = _one(metrics, "node_timex_offset_seconds")
     s["boot_time"] = _one(metrics, "node_boot_time_seconds")
+    s["cpu_temp"], s["disk_temps"] = temperatures(metrics)
+    s["disk_temp"] = max(s["disk_temps"].values()) if s["disk_temps"] else None
 
     sizes = {(lbl.get("device"), lbl.get("mountpoint")): v for lbl, v in metrics.get("node_filesystem_size_bytes", [])
              if lbl.get("fstype") in REAL_FS}
@@ -93,6 +100,31 @@ def snapshot(metrics, prev, now):
                       "used_pct": 100.0 * (sizes[key] - avail) / sizes[key]})
     s["disks"] = sorted(disks, key=lambda d: d["mount"])
     return s, counters
+
+
+def temperatures(metrics):
+    """CPU temperature (hottest CPU sensor) and {disk: temperature} from hwmon,
+    thermal zones and the smartmon textfile collector."""
+    names = {lbl.get("chip"): lbl.get("chip_name") for lbl, _ in metrics.get("node_hwmon_chip_names", [])}
+    cpu, disks = [], {}
+    for lbl, v in metrics.get("node_hwmon_temp_celsius", []):
+        chip = lbl.get("chip", "")
+        kind = names.get(chip) or chip.split("_")[0]
+        if not 0 < v < 150:  # unplugged or bogus sensors
+            continue
+        if kind in CPU_CHIPS:
+            cpu.append(v)
+        elif kind in DISK_CHIPS:
+            disk = re.sub(r"^(nvme_|platform_)", "", chip)
+            disks[disk] = max(v, disks.get(disk, 0))
+    if not cpu:
+        cpu = [v for lbl, v in metrics.get("node_thermal_zone_temp", [])
+               if lbl.get("type") in CPU_ZONES and 0 < v < 150]
+    for lbl, v in metrics.get("smartmon_temperature_celsius_raw_value", []):
+        disk = lbl.get("disk", "?").replace("/dev/", "")
+        if 0 < v < 150:
+            disks.setdefault(disk, v)
+    return (max(cpu) if cpu else None), disks
 
 
 def problems(s, th):
@@ -115,6 +147,11 @@ def problems(s, th):
         out.append(("warning", "disk_util", f"disk I/O {s['disk_util_pct']:.0f}% busy"))
     if s.get("load1") is not None and s.get("ncpu") and s["load1"] / s["ncpu"] >= th.load_per_cpu_max:
         out.append(("warning", "load", f"load {s['load1']:.1f} on {s['ncpu']} CPUs"))
+    if s.get("cpu_temp") is not None and s["cpu_temp"] >= th.cpu_temp_max_c:
+        out.append(("warning", "cpu_temp", f"CPU temperature {s['cpu_temp']:.0f}°C"))
+    for disk, t in sorted((s.get("disk_temps") or {}).items()):
+        if t >= th.disk_temp_max_c:
+            out.append(("warning", f"disk_temp:{disk}", f"disk {disk} temperature {t:.0f}°C"))
     if s.get("time_synced") is False:
         out.append(("warning", "clock", "system clock not synchronised (NTP)"))
     elif s.get("clock_offset") is not None and abs(s["clock_offset"]) >= th.clock_max_offset_ms / 1000:
@@ -132,4 +169,6 @@ def describe(s):
     return (f"CPU {f(s.get('cpu_pct'), '{:.0f}%')} · iowait {f(s.get('iowait_pct'), '{:.0f}%')} · "
             f"load {f(s.get('load1'), '{:.1f}')} · mem {f(s.get('mem_pct'), '{:.0f}%')} · "
             f"swap {f(s.get('swap_pct'), '{:.0f}%')} · I/O busy {f(s.get('disk_util_pct'), '{:.0f}%')} · "
-            f"disks {disks}")
+            f"disks {disks}"
+            + (f" · CPU {s['cpu_temp']:.0f}°C" if s.get("cpu_temp") is not None else "")
+            + "".join(f" · {d} {t:.0f}°C" for d, t in sorted((s.get("disk_temps") or {}).items())))

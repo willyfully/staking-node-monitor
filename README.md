@@ -23,7 +23,7 @@ It answers three questions:
 | Effectiveness | `/eth/v1/beacon/rewards/attestations/{epoch}` | used in reports (actual vs ideal head/target/source rewards) |
 | Upcoming duties | proposer duties, sync committee duties | info when a block proposal is assigned (with its expected time) and when a validator is selected for a sync committee (with start and end times) |
 | Block proposals | proposer duties + block headers | **critical** on a missed proposal; info on success with the **reward earned** |
-| Machine resources | Prometheus `node_exporter` `/metrics` | disk almost full (**critical** above 95%), high iowait or disk I/O, memory or swap pressure, high load, clock not synchronised or drifting, exporter unreachable; info on reboot |
+| Machine resources | Prometheus `node_exporter` `/metrics` | disk almost full (**critical** above 95%), high iowait or disk I/O, memory or swap pressure, high load, CPU or SSD too hot, clock not synchronised or drifting, exporter unreachable; info on reboot |
 | Validator status | `/eth/v1/beacon/states/head/validators` | activation, exit, withdrawal (info), slashing (**critical**) |
 
 Every alert includes the measured values and the state of all client pairs at that moment,
@@ -54,7 +54,7 @@ Sent by email (HTML + plain text) and/or Discord at a fixed UTC time:
 - **Clients**: availability, incident count, total and longest downtime, average peers,
   95th percentile head lag, current client version.
 - **Machines**: CPU and iowait (average / 95th percentile), disk I/O, peak memory and swap,
-  clock offset, and for each filesystem the usage, growth per day over 7 days and an
+  peak CPU and disk temperatures, clock offset, and for each filesystem the usage, growth per day over 7 days and an
   estimate of **days until full** (execution client databases keep growing).
 - **Validators** (per group): active / pending / exited counts, attestation rate, missed
   attestations, effectiveness, attestation rewards, blocks proposed / missed, block rewards.
@@ -118,6 +118,27 @@ Notes:
 - In LXC containers node_exporter only sees part of the host's resources: install it on the
   hypervisor (e.g. Proxmox) as well and monitor that too.
 - Then add one `[host:NAME]` section per machine in `config.ini`.
+
+**Temperatures.** CPU (Intel `coretemp`, AMD `k10temp`) and NVMe SSD temperatures are
+published by node_exporter out of the box. For SATA SSDs and hard drives, either:
+
+- load the kernel's `drivetemp` module (simplest):
+
+  ```bash
+  sudo modprobe drivetemp
+  echo drivetemp | sudo tee /etc/modules-load.d/drivetemp.conf   # keep it after reboot
+  ```
+
+- or use the SMART collector shipped with Debian/Ubuntu's `prometheus-node-exporter-collectors`:
+
+  ```bash
+  sudo apt install smartmontools
+  sudo systemctl enable --now prometheus-node-exporter-smartmon.timer
+  ```
+
+Virtual machines and containers usually see no temperature sensors: monitor the physical
+host for those. Check what a machine reports with
+`curl -s http://localhost:9100/metrics | grep -E 'hwmon_temp|smartmon_temperature'`.
 
 ### 2. The monitor
 

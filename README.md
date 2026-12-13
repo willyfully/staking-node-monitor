@@ -19,8 +19,7 @@ It answers three questions:
 | Consensus client | `/eth/v1/node/syncing`, `/peer_count`, `/version` | API unreachable, syncing, head lagging behind the wall clock, optimistic mode, execution client offline, low peers |
 | Execution client | `eth_syncing`, latest block, `net_peerCount`, `web3_clientVersion` | RPC unreachable, syncing, latest block too old, low peers |
 | All pairs at once | — | **critical** when no healthy consensus (or execution) client is left |
-| Missed attestations | `/eth/v1/beacon/rewards/attestations/{epoch}` | misses in N of the last W epochs (default 2 of 4). A miss means the attestation was not included in time, as on beaconcha.in. The alert lists every validator involved with its count, a running total follows every hour while it lasts, and the recovery message gives the full total |
-| Validator client down | `/eth/v1/validator/liveness/{epoch}` | **critical** when most of a group is not seen attesting for 2 epochs in a row (fast, gossip-based) |
+| Missed attestations | `/eth/v1/beacon/rewards/attestations/{epoch}` | misses in N of the last W epochs (default 2 of 4). A miss means the attestation was not included in time, as on beaconcha.in. The alert gives the offline/online counts and lists every validator involved; while it lasts, a message follows for each epoch where more validators go offline; the recovery message gives the full total |
 | Effectiveness | `/eth/v1/beacon/rewards/attestations/{epoch}` | used in reports (actual vs ideal head/target/source rewards) |
 | Upcoming duties | proposer duties, sync committee duties | info when a block proposal is assigned (with its expected time) and when a validator is selected for a sync committee (with start and end times) |
 | Block proposals | proposer duties + block headers | **critical** on a missed proposal; info on success with the **reward earned** |
@@ -200,6 +199,18 @@ python3 -m unittest -v
 ```
 
 Tests run against a small fake beacon node / execution client (`tests/fake_node.py`).
+
+## Updating
+
+```bash
+cd /opt/staking-node-monitor && git pull
+python3 -m node_monitor -c config.ini --check-config   # new and obsolete options
+sudo systemctl restart node-monitor
+```
+
+New options have defaults, so an old `config.ini` keeps working; `--check-config` lists them
+(and options that are no longer used) so you can copy what you want to change from
+`config.example.ini`. The database is upgraded automatically.
 
 ## Upgrading from v1
 

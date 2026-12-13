@@ -128,32 +128,27 @@ class MonitorTest(unittest.TestCase):
         # second epoch with misses (on-chain, from attestation rewards) -> warning listing totals
         self.mon.check_epochs(at_epoch(e + 1))
         self.assertEqual(self.rec.levels(), ["warning"])
-        self.assertIn("missed attestations (2 in the last 4 epochs)", self.rec.msgs[0][1])
         self.assertIn("validator 102  ×2", self.rec.msgs[0][2].replace("https://beaconcha.in/validator/102", "validator 102"))
-        # whole group down: running total grows silently, then the fast 'down' check goes critical
+        self.assertIn("1/3 offline in epoch", self.rec.msgs[0][1])
+        # more validators go offline: one message for that epoch, none when nothing new
         self.primary.not_live = {101, 102, 103}
         self.rec.clear()
         self.mon.check_epochs(at_epoch(e + 2))
-        self.assertEqual(self.rec.msgs, [])
+        self.assertEqual(len(self.rec.msgs), 1, [m[1] for m in self.rec.msgs])
+        self.assertIn("2 more validator(s) offline — 3/3 offline", self.rec.msgs[0][1])
+        self.assertIn("0/3 online", self.rec.msgs[0][2])
+        self.rec.clear()
         self.mon.check_epochs(at_epoch(e + 3))
-        self.assertEqual(self.rec.levels(), ["critical"])
-        self.assertIn("3/3 validators not attesting", self.rec.msgs[0][1])
-        # hourly progress message while misses continue
-        self.rec.clear()
-        self.mon.check_epochs(at_epoch(e + 3) + 3700 - (3700 % 384) + 384)
-        titles = [m[1] for m in self.rec.msgs]
-        self.assertTrue(any(t.startswith("STILL MISSING: rp1") for t in titles), titles)
-        # recovery: 'down' resolves at once, attestations after 2 clean epochs, with the full total
+        self.mon.check_epochs(at_epoch(e + 4))
+        self.assertEqual(self.rec.msgs, [])
+        # recovery after 2 clean epochs, with the full total
         self.primary.not_live = set()
-        self.rec.clear()
-        base = clock.epoch(at_epoch(e + 3) + 3700 - (3700 % 384) + 384)
+        base = e + 4
         self.mon.check_epochs(at_epoch(base + 1))
         self.mon.check_epochs(at_epoch(base + 2))
-        self.mon.check_epochs(at_epoch(base + 3))
-        resolved = [m for m in self.rec.msgs if m[0] == "resolved"]
-        self.assertEqual(len(resolved), 2, [m[1] for m in self.rec.msgs])
-        att = [m for m in resolved if "missed attestations" in m[1]][0]
-        self.assertIn("missed attestation(s) by 3/3 validator(s)", att[2])
+        self.assertEqual(self.rec.levels(), ["resolved"], [m[1] for m in self.rec.msgs])
+        self.assertIn("missed attestation(s) by 3/3 validator(s)", self.rec.msgs[0][2])
+        base = base + 2
         # processing the same epoch twice does nothing
         self.rec.clear()
         self.mon.check_epochs(at_epoch(base + 3) + 30)
@@ -314,6 +309,22 @@ keys_dir = /tmp
         store.open_incident("host:ecc:memory", "warning", "host ecc: memory", "", 1)
         Monitor(self.cfg, store=store, notifier=self.rec)
         self.assertEqual([r["key"] for r in store.open_incidents()], ["host:ecc:memory"])
+
+    def test_check_config(self):
+        import contextlib
+        import io
+        from node_monitor.main import check_config
+        path = os.path.join(self.tmp, "old.ini")
+        with open(path, "w") as f:
+            f.write("[general]\ncheck_interval = 60\n[thresholds]\ncritical_missed_ratio = 0.5\n"
+                    "[client:a]\nbeacon_url = http://x\nexecution_url = http://y\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            check_config(path)
+        text = out.getvalue()
+        self.assertIn("[thresholds] missed_window_epochs = 4", text)
+        self.assertIn("[thresholds] critical_missed_ratio", text.split("Obsolete")[1])
+        self.assertNotIn("check_interval", text)
 
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))

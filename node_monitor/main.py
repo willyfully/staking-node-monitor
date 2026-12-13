@@ -18,7 +18,7 @@ from .notify import Notifier
 from .report import build_report
 from .store import Store
 from .incidents import fmt_duration
-from .validators import (SLASHED, check_liveness, check_proposals, check_rewards, refresh_validators,
+from .validators import (SLASHED, attesting_by_group, check_liveness, check_proposals, check_rewards, refresh_validators,
                          sync_assignments, upcoming_proposals)
 
 log = logging.getLogger("node_monitor")
@@ -58,7 +58,8 @@ class Monitor:
         now = int(time.time())
         for inc in self.store.open_incidents():
             kind, _, rest = inc["key"].partition(":")
-            if kind in names and rest.split(":")[0] not in names[kind]:
+            retired = inc["key"].endswith(":down")  # alert type removed in a later version
+            if retired or (kind in names and rest.split(":")[0] not in names[kind]):
                 self.store.update_incident(inc["id"], closed=now)
                 log.info("Closed incident for removed or renamed %s: %s", kind, inc["title"])
 
@@ -244,21 +245,9 @@ class Monitor:
             return
 
         try:
-            liveness = check_liveness(beacon, self.store, target, now)
-        except ApiError as e:
+            check_liveness(beacon, self.store, target, now)
+        except ApiError as e:  # only a fallback when attestation rewards are unavailable
             log.warning("Liveness check failed for epoch %s: %s", target, e)
-            liveness = {}
-        # Fast check (previous epoch, gossip-based): most of a group silent = VC or beacon node down.
-        for grp, (active, missed) in liveness.items():
-            ratio = len(missed) / active if active else 0
-            down = bool(missed) and ratio >= self.th.critical_missed_ratio
-            self.tracker.observe(
-                f"validators:{grp}:down", down, severity="critical",
-                title=f"{grp}: {len(missed)}/{active} validators not attesting (validator client down?)",
-                details=(f"Group {grp}, epoch {target}: {len(missed)}/{active} validators not seen attesting."
-                         f"\n{self.validator_list(missed)}\n\nCurrent state:\n" + "\n".join(self.status_lines())),
-                fail_threshold=self.th.missed_epochs_before_alert, now=now)
-
         try:
             for p in check_proposals(beacon, self.store, target, now, ec=self.chain_ec()):
                 grp, idx, slot = p["grp"], p["idx"], p["slot"]
@@ -367,29 +356,43 @@ class Monitor:
         return text, total
 
     def evaluate_attestations(self, grp, epoch, now):
-        """Alert when misses occur in at least N of the last W epochs; keep a running total
-        while the incident lasts, send it every hour, and in the recovery message."""
+        """Alert when misses occur in at least N of the last W epochs. While the alert lasts,
+        send a message for each epoch where more validators go offline; the recovery message
+        (after 2 clean epochs) gives the full total."""
         key = f"validators:{grp}:attestations"
         window = self.th.missed_window_epochs
         rows = self.store.epoch_misses(grp, epoch - window + 1, epoch)
         if not rows or rows[-1][0] != epoch:
             return  # no data for this epoch
-        hit = sum(1 for _, _, m in rows if m)
         inc = self.tracker.open.get(key)
         if inc:  # ongoing: resolved after 2 clean epochs in a row
             failing = any(m for _, _, m in rows[-2:])
         else:
-            failing = hit >= self.th.missed_epochs_before_alert
+            failing = sum(1 for _, _, m in rows if m) >= self.th.missed_epochs_before_alert
         first = self.clock.epoch(inc["opened"]) - window if inc else epoch - window + 1
         summary, total = self.miss_summary(grp, first, epoch)
         state = "\n\nCurrent state:\n" + "\n".join(self.status_lines())
+
+        offline = sorted(rows[-1][2])
+        active = rows[-1][1] or len(attesting_by_group(self.store).get(grp, []))
+        prev = set(rows[-2][2]) if len(rows) > 1 and rows[-2][0] == epoch - 1 else set()
+        head = (f"Epoch {epoch}: {len(offline)}/{active} validators offline, "
+                f"{active - len(offline)}/{active} online.")
         self.tracker.observe(
             key, failing, severity="warning",
-            title=f"{grp}: missed attestations ({total} in the last {window} epochs)",
-            details=summary + state, fail_threshold=1, now=now)
-        if inc and failing:
-            self.tracker.update(key, "warning", f"STILL MISSING: {grp}: {total} missed attestations so far",
-                                summary + state, self.th.missed_update_minutes * 60, now=now)
+            title=f"{grp}: missed attestations — {len(offline)}/{active} offline in epoch {epoch}",
+            details=f"{head}\n\n{summary}{state}", fail_threshold=1, now=now)
+
+        new = sorted(set(offline) - prev)
+        if inc and failing and new:
+            back = sorted(prev - set(offline))
+            lines = [head, "", f"Newly offline ({len(new)}):", self.validator_list(new)]
+            if back:
+                lines += [f"Back online ({len(back)}):", self.validator_list(back)]
+            lines += ["", f"Since the alert started: {total} missed attestation(s)."]
+            self.notifier.send("warning", f"{grp}: {len(new)} more validator(s) offline — "
+                               f"{len(offline)}/{active} offline (epoch {epoch})",
+                               "\n".join(lines) + state)
 
     # ---------- report ----------
     def next_report_time(self, now):
@@ -451,6 +454,39 @@ class Monitor:
                 log.exception("Unexpected error during check")
 
 
+def check_config(path):
+    """List options of config.example.ini missing from the user's config (their defaults
+    apply) and options of the user's config that are no longer used."""
+    import configparser
+    import os
+    example = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.example.ini")
+    ref = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None)
+    ref.read(example)
+    mine = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None, strict=False)
+    with open(path, encoding="utf-8") as f:
+        from .config import _indent_list_items
+        mine.read_string(_indent_list_items(f.read()))
+    fixed = ("general", "thresholds", "email", "discord")
+    legacy = {("email", "use_starttls")}
+    missing, obsolete = [], []
+    for sec in fixed:
+        if not ref.has_section(sec):
+            continue
+        for opt in ref[sec]:
+            if not mine.has_option(sec, opt):
+                missing.append(f"  [{sec}] {opt} = {ref[sec][opt]}")
+        if mine.has_section(sec):
+            for opt in mine[sec]:
+                if not ref.has_option(sec, opt) and (sec, opt) not in legacy:
+                    obsolete.append(f"  [{sec}] {opt}")
+    print("New options (not in your config; the default shown is used):")
+    print("\n".join(missing) or "  none")
+    print("Obsolete options (ignored, you can delete them):")
+    print("\n".join(obsolete) or "  none")
+    print("See config.example.ini for the explanation of each option.")
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Staking node monitor")
     p.add_argument("-c", "--config", default="config.ini")
@@ -459,10 +495,14 @@ def main(argv=None):
     g.add_argument("--once", action="store_true", help="run one check, print status and exit")
     g.add_argument("--report-now", action="store_true", help="send the daily report now and exit")
     g.add_argument("--test-notify", action="store_true", help="send a test message and exit")
+    g.add_argument("--check-config", action="store_true",
+                   help="compare config.ini with config.example.ini: new and obsolete options")
     g.add_argument("--notify-stop", action="store_true", help="send a 'monitor stopped' message")
     args = p.parse_args(argv)
     logging.basicConfig(level=args.log_level, format="%(asctime)s %(levelname)s %(message)s")
 
+    if args.check_config:
+        return check_config(args.config)
     cfg = load_config(args.config)
     if args.test_notify:
         Notifier(cfg).send("info", "Node monitor test message", "If you can read this, notifications work.")

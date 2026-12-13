@@ -237,8 +237,8 @@ def _client_rows(c):
         ("Peers (avg / min)", [_pair(s[w].get("avg_peers"), s[w].get("min_peers")) for w, _ in WINDOWS],
          _trend(s["24h"].get("avg_peers"), s["7d"].get("avg_peers"))),
         ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),
-        ("Downtime total", [fmt_duration(s[w]["downtime"]) for w, _ in WINDOWS], ""),
-        ("Downtime longest", [fmt_duration(s[w]["longest"]) for w, _ in WINDOWS], ""),
+        ("Downtime min (total / longest)",
+         [_pair(s[w]["downtime"] / 60, s[w]["longest"] / 60) for w, _ in WINDOWS], ""),
     ]
 
 
@@ -318,7 +318,7 @@ def _incident_line(i, now):
 
 def render_text(d):
     out = [f"Daily report — {_ts(d['now'])}", d["headline"], ""]
-    width = 30
+    width = 34
     header = f"{'':{width}} {'24h':>10} {'7d':>10} {'30d':>10}  trend"
     out += ["CLIENTS", "=" * len(header)] + CLIENT_LEGEND + [""]
     for c in d["clients"]:

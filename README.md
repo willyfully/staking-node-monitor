@@ -73,7 +73,16 @@ drop out of attestation checks without any config change. Sources per group:
 - `keys_command`: any command whose output contains the public keys, e.g. over SSH for keys
   on another machine.
 - `keys_file`: a text file listing public keys and/or validator indices, one per line.
-- `keys` / `indices`: public keys or validator indices written directly in the config.
+- `keys` / `indices`: public keys or validator indices written directly in the config,
+  one per line and/or separated by commas:
+
+  ```ini
+  [validators:watched]
+  keys =
+  0xa1b2...
+  0xc3d4...,
+  indices = 123456, 234567
+  ```
 
 Manual keys and indices avoid giving the monitor SSH access to another machine, and let you
 follow validators that you do not run (a friend's, a pool's). Sources can be combined.

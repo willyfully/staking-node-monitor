@@ -261,6 +261,31 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(got[pk(77)], (None, "not_deposited"))
         self.assertTrue(any("unknown validator index(es) [999]" in m[1] for m in self.rec.msgs))
 
+    def test_config_one_key_per_line(self):
+        from node_monitor.config import load_config
+        path = os.path.join(self.tmp, "c.ini")
+        with open(path, "w") as f:
+            f.write(f"""[client:a]
+beacon_url = http://x:5052
+execution_url = http://x:8545
+
+[validators:w]
+keys =
+{pk(1)}
+  {pk(2)},
+{pk(3)[2:]} ; without 0x
+indices =
+123
+456, 789
+keys_dir = /tmp
+""")
+        g = load_config(path).groups[0]
+        from node_monitor.validators import discover
+        g.keys_dir = ""
+        keys, idx = discover(g)
+        self.assertEqual(keys, {pk(1), pk(2), pk(3)})
+        self.assertEqual(idx, {123, 456, 789})
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

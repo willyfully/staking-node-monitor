@@ -1,6 +1,8 @@
 """Configuration loading (INI file)."""
 
 import configparser
+import os
+import re
 from dataclasses import dataclass, field
 
 
@@ -95,10 +97,24 @@ def _levels(value):
     return {v.strip().lower() for v in value.split(",") if v.strip()}
 
 
+# A line holding only public keys / validator indices, separated by commas or spaces.
+_ITEM = r"(?:(?:0x)?[0-9a-fA-F]{96}|\d+)"
+LIST_ITEM_RE = re.compile(rf"^\s*{_ITEM}(?:\s*[,\s]\s*{_ITEM})*\s*,?\s*(?:[;#].*)?$")
+
+
+def _indent_list_items(text):
+    """Let `keys =` / `indices =` hold one item per line without indentation:
+    INI needs continuation lines to be indented, so indent bare items."""
+    return "\n".join("    " + line.strip() if LIST_ITEM_RE.match(line) else line
+                     for line in text.splitlines())
+
+
 def load_config(path):
     parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None)
-    if not parser.read(path):
+    if not os.path.isfile(path):
         raise FileNotFoundError(f"Configuration file not found: {path}")
+    with open(path, encoding="utf-8") as f:
+        parser.read_string(_indent_list_items(f.read()), source=path)
 
     cfg = Config()
     if parser.has_section("general"):

@@ -92,9 +92,15 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 
 class Store:
     def __init__(self, path):
-        if os.path.dirname(path):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-        self.db = sqlite3.connect(path)
+        folder = os.path.dirname(path)
+        try:
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            self.db = sqlite3.connect(path)
+        except (PermissionError, sqlite3.OperationalError) as e:
+            raise SystemExit(f"Cannot open the database {path}: {e}\n"
+                             f"Create the folder and give it to this user:\n"
+                             f"  sudo mkdir -p {folder or '.'} && sudo chown $USER: {folder or '.'}") from e
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         added = [("proposals", "cl_gwei INTEGER"), ("proposals", "el_gwei INTEGER"),

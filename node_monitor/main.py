@@ -62,6 +62,10 @@ class Monitor:
                 self.store.update_incident(inc["id"], closed=now)
                 log.info("Closed incident for removed or renamed %s: %s", kind, inc["title"])
 
+    def link(self, kind, value):
+        """Explorer link (kind: validator or slot), or '' when no explorer is configured."""
+        return f"{self.cfg.explorer_url}/{kind}/{value}" if self.cfg.explorer_url else ""
+
     # ---------- chain clock ----------
     def ensure_clock(self):
         if self.clock:
@@ -221,7 +225,7 @@ class Monitor:
                 self.tracker.observe(f"discovery:{g.name}", False, now=now)
         for grp, pk, idx, old, new in events:
             level = "critical" if new in SLASHED else "info"
-            link = f"{self.cfg.explorer_url}/validator/{idx}" if idx is not None else pk
+            link = self.link("validator", idx) if idx is not None else ""
             self.tracker.event(level, f"{grp}: validator {idx} status {old} → {new}",
                                f"Group: {grp}\nValidator: {idx}\nPubkey: {pk}\n"
                                f"Status: {old} → {new}\n{link}", key=f"validator:{grp}", now=now)
@@ -246,7 +250,7 @@ class Monitor:
             liveness = {}
         for grp, (active, missed) in liveness.items():
             ratio = len(missed) / active if active else 0
-            links = "\n".join(f"  {self.cfg.explorer_url}/validator/{i}" for i in missed[:20])
+            links = "\n".join(f"  {self.link('validator', i) or f'validator {i}'}" for i in missed[:20])
             more = f"\n  … and {len(missed) - 20} more" if len(missed) > 20 else ""
             details = (f"Group {grp}, epoch {target}: {len(missed)}/{active} validators "
                        f"not seen attesting.\n{links}{more}\n\nCurrent state:\n"
@@ -261,7 +265,7 @@ class Monitor:
         try:
             for p in check_proposals(beacon, self.store, target, now, ec=self.chain_ec()):
                 grp, idx, slot = p["grp"], p["idx"], p["slot"]
-                link = f"{self.cfg.explorer_url}/slot/{slot}"
+                link = self.link("slot", slot)
                 if p["status"] == "missed":
                     self.tracker.event("critical", f"{grp}: MISSED block proposal (validator {idx}, slot {slot})",
                                        f"Validator {idx} ({grp}) missed its proposal at slot {slot}.\n{link}\n\n"
@@ -307,7 +311,7 @@ class Monitor:
                 notified.add(slot)
                 self.notifier.send("info", f"{grp}: block proposal assigned (validator {idx}, slot {slot})",
                                    f"Validator {idx} ({grp}) will propose the block at slot {slot}, "
-                                   f"{self.when(slot, now)}.\n{self.cfg.explorer_url}/slot/{slot}")
+                                   f"{self.when(slot, now)}.\n{self.link('slot', slot)}".rstrip())
         except ApiError as e:
             log.warning("Proposer duties unavailable: %s", e)
         self.store.set("notified_slots", sorted(notified)[-200:])
@@ -334,7 +338,7 @@ class Monitor:
                     f"From epoch {start}, {self.when(start_slot, now)}\n"
                     f"to epoch {end}, {self.when(end_slot, now)}.\n"
                     "It must sign every slot during this time: keep the validator client and its "
-                    f"beacon node online.\n{self.cfg.explorer_url}/validator/{idx}")
+                    f"beacon node online.\n{self.link('validator', idx)}".rstrip())
         self.store.set("notified_sync", sorted(seen, key=lambda k: int(k.split(":")[0]))[-200:])
 
     # ---------- report ----------

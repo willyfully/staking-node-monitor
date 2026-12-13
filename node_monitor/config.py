@@ -137,7 +137,7 @@ def load_config(path):
         cfg.daily_report_time = g.get("daily_report_time", cfg.daily_report_time).strip('"')
         cfg.database = g.get("database", cfg.database)
         cfg.heartbeat_url = g.get("heartbeat_url", "").strip()
-        cfg.explorer_url = g.get("explorer_url", cfg.explorer_url).rstrip("/")
+        cfg.explorer_url = g.get("explorer_url", cfg.explorer_url).strip().rstrip("/")
         cfg.request_timeout = g.getint("request_timeout", cfg.request_timeout)
         cfg.notify_proposals = g.getboolean("notify_proposals", cfg.notify_proposals)
         cfg.notify_duties = g.getboolean("notify_duties", cfg.notify_duties)

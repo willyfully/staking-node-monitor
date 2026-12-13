@@ -47,6 +47,13 @@ For each block proposed, the success message gives the consensus reward
 
 Block rewards are also totalled in the daily report.
 
+### Privacy and external services
+
+All data comes from your own clients (beacon API, execution JSON-RPC, node_exporter). The
+monitor never queries a third-party API. `explorer_url` (beaconcha.in by default) is only
+used to build clickable links in messages; leave it empty to send no links. The only
+outgoing connections are your SMTP server, your Discord webhook and the optional heartbeat.
+
 ## Daily report
 
 Sent by email (HTML + plain text) and/or Discord at a fixed UTC time:

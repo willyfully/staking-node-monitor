@@ -6,6 +6,8 @@ import re
 import subprocess
 import time
 
+from .apis import ApiError
+
 log = logging.getLogger("node_monitor")
 
 PUBKEY_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?([0-9a-fA-F]{96})(?![0-9a-fA-F])")
@@ -130,8 +132,25 @@ def check_rewards(beacon, store, epoch, now=None):
         store.save_rewards(epoch, grp, now, actual, ideal)
 
 
-def check_proposals(beacon, store, epoch, now=None):
-    """Returns list of (group, index, slot, status) for our proposals in `epoch`."""
+def execution_reward(beacon, ec, slot):
+    """Execution layer reward of our block: (gwei, source, recipient).
+    MEV-boost blocks end with a payment from the builder (the payload fee recipient)
+    to the proposer's fee recipient; locally built blocks earn the priority fees."""
+    payload = beacon.execution_payload(slot)
+    number = int(payload["block_number"])
+    fee_recipient = payload["fee_recipient"].lower()
+    block = ec.block_with_txs(number)
+    txs = block.get("transactions") or []
+    if txs and txs[-1]["from"].lower() == fee_recipient and txs[-1].get("to"):
+        return int(txs[-1]["value"], 16) // 10**9, "MEV", txs[-1]["to"]
+    base_fee = int(payload["base_fee_per_gas"])
+    fees = sum(int(r["gasUsed"], 16) * (int(r["effectiveGasPrice"], 16) - base_fee)
+               for r in ec.block_receipts(number))
+    return fees // 10**9, "priority fees", fee_recipient
+
+
+def check_proposals(beacon, store, epoch, now=None, ec=None):
+    """Returns list of dicts for our proposals in `epoch`, with rewards when available."""
     now = now or int(time.time())
     ours = {r["idx"]: r["grp"] for r in store.validators() if r["idx"] is not None}
     out = []
@@ -142,7 +161,41 @@ def check_proposals(beacon, store, epoch, now=None):
         slot = int(duty["slot"])
         header = beacon.block_header(slot)
         proposed = header is not None and int(header["header"]["message"]["proposer_index"]) == idx
-        status = "proposed" if proposed else "missed"
-        store.save_proposal(slot, now, ours[idx], idx, status)
-        out.append((ours[idx], idx, slot, status))
+        p = {"grp": ours[idx], "idx": idx, "slot": slot, "status": "proposed" if proposed else "missed",
+             "cl_gwei": None, "el_gwei": None, "el_source": None, "recipient": None}
+        if proposed:
+            try:
+                p["cl_gwei"] = beacon.block_rewards(slot)
+            except (ApiError, KeyError, ValueError) as e:
+                log.warning("Block reward unavailable for slot %s: %s", slot, e)
+            if ec is not None:
+                try:
+                    p["el_gwei"], p["el_source"], p["recipient"] = execution_reward(beacon, ec, slot)
+                except (ApiError, KeyError, ValueError, TypeError) as e:
+                    log.warning("Execution reward unavailable for slot %s: %s", slot, e)
+        store.save_proposal(slot, now, p["grp"], idx, p["status"], p["cl_gwei"], p["el_gwei"], p["el_source"])
+        out.append(p)
     return out
+
+
+def upcoming_proposals(beacon, store, epochs, after_slot):
+    """Our proposer duties in `epochs` after `after_slot`: list of (group, index, slot)."""
+    ours = {r["idx"]: r["grp"] for r in store.validators() if r["idx"] is not None}
+    out = []
+    for epoch in epochs:
+        for duty in beacon.proposer_duties(epoch):
+            idx, slot = int(duty["validator_index"]), int(duty["slot"])
+            if idx in ours and slot > after_slot:
+                out.append((ours[idx], idx, slot))
+    return out
+
+
+def sync_assignments(beacon, store, epoch):
+    """Our validators in the sync committee for the period containing `epoch`."""
+    groups = attesting_by_group(store)
+    by_idx = {v["idx"]: grp for grp, vals in groups.items() for v in vals}
+    if not by_idx:
+        return []
+    duties = beacon.sync_duties(epoch, sorted(by_idx))
+    return [(by_idx[int(d["validator_index"])], int(d["validator_index"])) for d in duties
+            if int(d["validator_index"]) in by_idx]

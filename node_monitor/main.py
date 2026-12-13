@@ -17,7 +17,9 @@ from .incidents import IncidentTracker
 from .notify import Notifier
 from .report import build_report
 from .store import Store
-from .validators import SLASHED, check_liveness, check_proposals, check_rewards, refresh_validators
+from .incidents import fmt_duration
+from .validators import (SLASHED, check_liveness, check_proposals, check_rewards, refresh_validators,
+                         sync_assignments, upcoming_proposals)
 
 log = logging.getLogger("node_monitor")
 
@@ -40,6 +42,7 @@ class Monitor:
         self.beacons = {c.name: BeaconClient(c.beacon_url, cfg.request_timeout) for c in cfg.clients}
         self.ecs = {c.name: ExecutionClient(c.execution_url, cfg.request_timeout) for c in cfg.clients}
         self.clock = None
+        self.sync_period = 256
         self.last = {}  # latest check results per client: {"cc": ..., "ec": ...}
         self.host_last = {}
         self.host_prev = {}
@@ -56,19 +59,39 @@ class Monitor:
                 spec = b.spec()
                 self.clock = SlotClock(b.genesis_time(), int(spec["SECONDS_PER_SLOT"]),
                                        int(spec["SLOTS_PER_EPOCH"]))
+                self.sync_period = int(spec.get("EPOCHS_PER_SYNC_COMMITTEE_PERIOD", 256))
                 return True
             except (ApiError, KeyError, ValueError) as e:
                 log.warning("Cannot read genesis/spec from %s: %s", c.name, e)
         return False
 
-    def chain_beacon(self):
-        """Beacon used for chain data: first healthy client, else first reachable one."""
+    def chain_pair(self):
+        """Client pair used for chain data: first healthy one, else first reachable one."""
         for want_ok in (True, False):
             for c in self.cfg.clients:
                 cc = self.last.get(c.name, {}).get("cc")
                 if cc and cc["reachable"] and (cc["ok"] or not want_ok):
-                    return self.beacons[c.name]
+                    return c.name
         return None
+
+    def chain_beacon(self):
+        name = self.chain_pair()
+        return self.beacons[name] if name else None
+
+    def chain_ec(self):
+        """Execution client for chain data: the healthy one of the chain pair, else any healthy one."""
+        name = self.chain_pair()
+        names = ([name] if name else []) + [c.name for c in self.cfg.clients if c.name != name]
+        for n in names:
+            ec = self.last.get(n, {}).get("ec")
+            if ec and ec["ok"]:
+                return self.ecs[n]
+        return None
+
+    def when(self, slot, now):
+        t = self.clock.slot_time(slot)
+        return (datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                + f" (in {fmt_duration(max(0, t - now))})")
 
     # ---------- status text ----------
     def status_lines(self):
@@ -223,15 +246,27 @@ class Monitor:
                 fail_threshold=self.th.missed_epochs_before_alert, now=now)
 
         try:
-            for grp, idx, slot, status in check_proposals(beacon, self.store, target, now):
+            for p in check_proposals(beacon, self.store, target, now, ec=self.chain_ec()):
+                grp, idx, slot = p["grp"], p["idx"], p["slot"]
                 link = f"{self.cfg.explorer_url}/slot/{slot}"
-                if status == "missed":
+                if p["status"] == "missed":
                     self.tracker.event("critical", f"{grp}: MISSED block proposal (validator {idx}, slot {slot})",
                                        f"Validator {idx} ({grp}) missed its proposal at slot {slot}.\n{link}\n\n"
                                        "Current state:\n" + "\n".join(self.status_lines()),
                                        key=f"proposal:{grp}", now=now)
                 elif self.cfg.notify_proposals:
-                    self.notifier.send("info", f"{grp}: block proposed (validator {idx}, slot {slot})", link)
+                    lines = [f"Validator {idx} ({grp}) proposed the block at slot {slot}."]
+                    total = (p["cl_gwei"] or 0) + (p["el_gwei"] or 0)
+                    title = f"{grp}: block proposed (validator {idx}, slot {slot})"
+                    if p["cl_gwei"] is not None:
+                        lines.append(f"Consensus reward: {p['cl_gwei'] / 1e9:.6f} ETH")
+                    if p["el_gwei"] is not None:
+                        lines.append(f"Execution reward: {p['el_gwei'] / 1e9:.6f} ETH ({p['el_source']}, "
+                                     f"paid to {p['recipient']})")
+                    if p["cl_gwei"] is not None or p["el_gwei"] is not None:
+                        lines.append(f"Total: {total / 1e9:.6f} ETH")
+                        title += f" — {total / 1e9:.4f} ETH"
+                    self.notifier.send("info", title, "\n".join(lines + [link]))
         except ApiError as e:
             log.warning("Proposal check failed for epoch %s: %s", target, e)
 
@@ -239,6 +274,55 @@ class Monitor:
             check_rewards(beacon, self.store, target - 1, now)
         except (ApiError, KeyError, ValueError) as e:
             log.warning("Attestation rewards unavailable for epoch %s: %s", target - 1, e)
+
+    def check_upcoming(self, now):
+        """Announce newly assigned block proposals and sync committee duties (once per epoch)."""
+        current = self.clock.epoch(now)
+        if self.store.get("upcoming_checked", -1) >= current:
+            return
+        beacon = self.chain_beacon()
+        if beacon is None:
+            return
+        self.store.set("upcoming_checked", current)
+
+        notified = set(self.store.get("notified_slots", []))
+        try:
+            for grp, idx, slot in upcoming_proposals(beacon, self.store, (current, current + 1),
+                                                     self.clock.slot(now)):
+                if slot in notified:
+                    continue
+                notified.add(slot)
+                self.notifier.send("info", f"{grp}: block proposal assigned (validator {idx}, slot {slot})",
+                                   f"Validator {idx} ({grp}) will propose the block at slot {slot}, "
+                                   f"{self.when(slot, now)}.\n{self.cfg.explorer_url}/slot/{slot}")
+        except ApiError as e:
+            log.warning("Proposer duties unavailable: %s", e)
+        self.store.set("notified_slots", sorted(notified)[-200:])
+
+        period = current // self.sync_period
+        seen = set(self.store.get("notified_sync", []))
+        for p in (period, period + 1):
+            try:
+                assigned = sync_assignments(beacon, self.store, max(current, p * self.sync_period))
+            except ApiError as e:
+                log.warning("Sync committee duties unavailable for period %s: %s", p, e)
+                continue
+            for grp, idx in assigned:
+                key = f"{p}:{idx}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                start, end = p * self.sync_period, (p + 1) * self.sync_period
+                start_slot, end_slot = start * self.clock.spe, end * self.clock.spe
+                status = "now in" if p == period else "selected for"
+                self.notifier.send(
+                    "info", f"{grp}: validator {idx} {status} the sync committee",
+                    f"Validator {idx} ({grp}) is {status} the sync committee (period {p}).\n"
+                    f"From epoch {start}, {self.when(start_slot, now)}\n"
+                    f"to epoch {end}, {self.when(end_slot, now)}.\n"
+                    "It must sign every slot during this time: keep the validator client and its "
+                    f"beacon node online.\n{self.cfg.explorer_url}/validator/{idx}")
+        self.store.set("notified_sync", sorted(seen, key=lambda k: int(k.split(":")[0]))[-200:])
 
     # ---------- report ----------
     def next_report_time(self, now):
@@ -278,6 +362,8 @@ class Monitor:
         if self.clock and self.cfg.groups:
             self.refresh_validators(now)
             self.check_epochs(now)
+            if self.cfg.notify_duties:
+                self.check_upcoming(now)
         self.maybe_report(now)
         self.heartbeat()
 

@@ -47,8 +47,9 @@ def group_stats(store, grp, start, end):
         st["effectiveness"] = 100.0 * r["act"] / r["ide"]
     if r["act"] is not None:
         st["rewards_eth"] = r["act"] / 1e9
-    props = store.q("SELECT status, COUNT(*) c FROM proposals WHERE grp=? AND ts>=? AND ts<=? "
-                    "GROUP BY status", (grp, start, end))
+    props = store.q("SELECT status, COUNT(*) c, SUM(COALESCE(cl_gwei, 0) + COALESCE(el_gwei, 0)) r "
+                    "FROM proposals WHERE grp=? AND ts>=? AND ts<=? GROUP BY status", (grp, start, end))
+    st["block_rewards_eth"] = sum((p["r"] or 0) for p in props if p["status"] == "proposed") / 1e9
     st["proposed"] = sum(p["c"] for p in props if p["status"] == "proposed")
     st["missed_proposals"] = sum(p["c"] for p in props if p["status"] == "missed")
     return st
@@ -193,6 +194,7 @@ def _group_rows(g):
         ("Attestation rewards (ETH)", [_num(s[w].get("rewards_eth"), "{:.5f}") for w, _ in WINDOWS], ""),
         ("Blocks proposed / missed",
          [f"{s[w]['proposed']} / {s[w]['missed_proposals']}" for w, _ in WINDOWS], ""),
+        ("Block rewards (ETH)", [_num(s[w].get("block_rewards_eth"), "{:.5f}") for w, _ in WINDOWS], ""),
     ]
 
 

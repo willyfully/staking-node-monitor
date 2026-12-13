@@ -80,6 +80,7 @@ class Config:
     explorer_url: str = "https://beaconcha.in"
     request_timeout: int = 10
     notify_proposals: bool = True
+    notify_duties: bool = True
     thresholds: Thresholds = field(default_factory=Thresholds)
     email: EmailConfig = field(default_factory=EmailConfig)
     discord: DiscordConfig = field(default_factory=DiscordConfig)
@@ -107,6 +108,7 @@ def load_config(path):
         cfg.explorer_url = g.get("explorer_url", cfg.explorer_url).rstrip("/")
         cfg.request_timeout = g.getint("request_timeout", cfg.request_timeout)
         cfg.notify_proposals = g.getboolean("notify_proposals", cfg.notify_proposals)
+        cfg.notify_duties = g.getboolean("notify_duties", cfg.notify_duties)
 
     if parser.has_section("thresholds"):
         t = parser["thresholds"]

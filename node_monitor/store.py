@@ -97,6 +97,11 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        for col in ("cl_gwei INTEGER", "el_gwei INTEGER", "el_source TEXT"):
+            try:  # columns added in a later version
+                self.db.execute(f"ALTER TABLE proposals ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass
         self.db.commit()
 
     def q(self, sql, args=()):
@@ -171,8 +176,9 @@ class Store:
                "ON CONFLICT(epoch, grp) DO UPDATE SET actual_gwei=excluded.actual_gwei, "
                "ideal_gwei=excluded.ideal_gwei", (epoch, grp, ts, actual, ideal))
 
-    def save_proposal(self, slot, ts, grp, idx, status):
-        self.x("INSERT OR REPLACE INTO proposals VALUES (?,?,?,?,?)", (slot, ts, grp, idx, status))
+    def save_proposal(self, slot, ts, grp, idx, status, cl_gwei=None, el_gwei=None, el_source=None):
+        self.x("INSERT OR REPLACE INTO proposals(slot, ts, grp, validator_index, status, cl_gwei, el_gwei, "
+               "el_source) VALUES (?,?,?,?,?,?,?,?)", (slot, ts, grp, idx, status, cl_gwei, el_gwei, el_source))
 
     # --- maintenance ---
     def prune(self, retention_days):

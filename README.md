@@ -21,7 +21,8 @@ It answers three questions:
 | All pairs at once | — | **critical** when no healthy consensus (or execution) client is left |
 | Attestations | `/eth/v1/validator/liveness/{epoch}` | validators not seen attesting for N epochs in a row (**critical** when a large share of a group is affected, which usually means a validator client is down) |
 | Effectiveness | `/eth/v1/beacon/rewards/attestations/{epoch}` | used in reports (actual vs ideal head/target/source rewards) |
-| Block proposals | proposer duties + block headers | **critical** on a missed proposal; optional info on success |
+| Upcoming duties | proposer duties, sync committee duties | info when a block proposal is assigned (with its expected time) and when a validator is selected for a sync committee (with start and end times) |
+| Block proposals | proposer duties + block headers | **critical** on a missed proposal; info on success with the **reward earned** |
 | Machine resources | Prometheus `node_exporter` `/metrics` | disk almost full (**critical** above 95%), high iowait or disk I/O, memory or swap pressure, high load, clock not synchronised or drifting, exporter unreachable; info on reboot |
 | Validator status | `/eth/v1/beacon/states/head/validators` | activation, exit, withdrawal (info), slashing (**critical**) |
 
@@ -34,6 +35,18 @@ a machine resource 5 checks (about 5 minutes),
 and an attestation problem must last several epochs (default 2). Critical alerts are
 repeated every few hours while they last (default 6 h).
 
+### Block rewards
+
+For each block proposed, the success message gives the consensus reward
+(`/eth/v1/beacon/rewards/blocks`) and the execution reward:
+
+- **MEV-boost blocks**: the builder's payment to your fee recipient (the last transaction
+  of the block, sent by the builder).
+- **Locally built blocks**: the priority fees, from the block receipts
+  (`eth_getBlockReceipts`, supported by all major execution clients).
+
+Block rewards are also totalled in the daily report.
+
 ## Daily report
 
 Sent by email (HTML + plain text) and/or Discord at a fixed UTC time:
@@ -44,7 +57,7 @@ Sent by email (HTML + plain text) and/or Discord at a fixed UTC time:
   clock offset, and for each filesystem the usage, growth per day over 7 days and an
   estimate of **days until full** (execution client databases keep growing).
 - **Validators** (per group): active / pending / exited counts, attestation rate, missed
-  attestations, effectiveness, attestation rewards, blocks proposed / missed.
+  attestations, effectiveness, attestation rewards, blocks proposed / missed, block rewards.
 - Each metric for **24h, 7d and 30d**, with a trend arrow (24h compared with 7d).
 - All incidents of the last 24 hours.
 - Monitor coverage, so you can see whether the monitor itself was down.

@@ -78,6 +78,16 @@ class BeaconClient:
     def proposer_duties(self, epoch):
         return self.get(f"/eth/v1/validator/duties/proposer/{epoch}")["data"]
 
+    def sync_duties(self, epoch, indices):
+        return self.post(f"/eth/v1/validator/duties/sync/{epoch}", [str(i) for i in indices])["data"]
+
+    def block_rewards(self, slot):
+        """Consensus layer reward of the block at slot, in gwei."""
+        return int(self.get(f"/eth/v1/beacon/rewards/blocks/{slot}")["data"]["total"])
+
+    def execution_payload(self, slot):
+        return self.get(f"/eth/v2/beacon/blocks/{slot}")["data"]["message"]["body"]["execution_payload"]
+
     def block_header(self, slot):
         """Header at slot, or None if the slot is empty (missed)."""
         res = self.get(f"/eth/v1/beacon/headers/{slot}", allow_404=True)
@@ -113,6 +123,12 @@ class ExecutionClient:
 
     def peer_count(self):
         return int(self.call("net_peerCount"), 16)
+
+    def block_with_txs(self, number):
+        return self.call("eth_getBlockByNumber", [hex(number), True])
+
+    def block_receipts(self, number):
+        return self.call("eth_getBlockReceipts", [hex(number)])
 
     def version(self):
         return self.call("web3_clientVersion")

@@ -120,6 +120,9 @@ class MonitorTest(unittest.TestCase):
         lv = self.rec.levels()
         self.assertIn("critical", lv)          # missed proposal
         self.assertIn("info", lv)              # block proposed
+        proposed = [m for m in self.rec.msgs if "block proposed" in m[1]][0]
+        self.assertIn("0.0810 ETH", proposed[1])          # 0.031 CL + 0.05 MEV
+        self.assertIn("MEV", proposed[2])
         self.assertNotIn("warning", lv)        # missed attestation needs 2 epochs
         self.rec.clear()
         self.mon.check_epochs(at_epoch(e + 1))
@@ -210,6 +213,37 @@ class MonitorTest(unittest.TestCase):
         if out:
             with open(out + "_hosts.txt", "w") as f:
                 f.write(text)
+
+    def test_upcoming_duties_and_local_block_reward(self):
+        now = int(time.time())
+        self.mon.check_clients(now)
+        self.mon.refresh_validators(now, force=True)
+        clock = self.mon.clock
+        e = clock.epoch(now)
+        period = e // 256
+        future_slot = (e + 1) * 32 + 3
+        self.primary.duties = {e + 1: [(future_slot, 103)], e: [(e * 32, 101)]}  # past slot ignored
+        self.primary.sync = {period: {109}, period + 1: {101}}
+        self.mon.check_upcoming(now)
+        titles = [m[1] for m in self.rec.msgs]
+        self.assertEqual(len(titles), 3, titles)
+        self.assertTrue(any(f"proposal assigned (validator 103, slot {future_slot})" in t for t in titles))
+        self.assertTrue(any("validator 109 now in the sync committee" in t for t in titles))
+        self.assertTrue(any("validator 101 selected for the sync committee" in t for t in titles))
+        # same epoch again, then next epoch: nothing new
+        self.rec.clear()
+        self.mon.check_upcoming(now + 1)
+        self.mon.check_upcoming(clock.slot_time((e + 1) * 32 + 1))
+        self.assertEqual(self.rec.msgs, [])
+        # locally built block: priority fees
+        self.primary.mev = False
+        self.primary.duties = {e + 1: [(future_slot, 103)]}
+        self.mon.check_epochs(clock.slot_time((e + 2) * 32 + 20))
+        proposed = [m for m in self.rec.msgs if "block proposed" in m[1]][0]
+        self.assertIn("0.0350 ETH", proposed[1])          # 0.031 CL + 0.004 fees
+        self.assertIn("priority fees", proposed[2])
+        text, _ = build_report(self.mon.store, self.cfg, now=clock.slot_time((e + 3) * 32))
+        self.assertIn("0.03500", text)
 
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))

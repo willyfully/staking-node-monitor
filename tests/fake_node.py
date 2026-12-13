@@ -19,6 +19,8 @@ class FakeNode:
         self.not_live = set()      # indices not live
         self.duties = {}           # epoch -> [(slot, index)]
         self.missed_slots = set()
+        self.sync = {}             # period -> set of indices
+        self.mev = True
         # node_exporter state; counters advance by the given rates per call
         self.cpu = {"idle": 1000.0, "iowait": 10.0, "user": 100.0, "system": 50.0}
         self.cpu_rates = {"idle": 7.0, "iowait": 0.5, "user": 2.0, "system": 0.5}  # per scrape, 10 s, 1 CPU
@@ -73,6 +75,12 @@ class FakeNode:
                     ep = int(p.rsplit("/", 1)[1])
                     return self._send(200, {"data": [{"slot": str(s), "validator_index": str(i), "pubkey": "0x"}
                                                      for s, i in node.duties.get(ep, [])]})
+                if p.startswith("/eth/v1/beacon/rewards/blocks/"):
+                    return self._send(200, {"data": {"proposer_index": "0", "total": "31000000"}})
+                if p.startswith("/eth/v2/beacon/blocks/"):
+                    fr = "0x" + "bb" * 20 if node.mev else "0x" + "fe" * 20
+                    return self._send(200, {"data": {"message": {"body": {"execution_payload": {
+                        "block_number": "21000100", "fee_recipient": fr, "base_fee_per_gas": "1000000000"}}}}})
                 if p.startswith("/eth/v1/beacon/headers/"):
                     slot = int(p.rsplit("/", 1)[1])
                     if slot in node.missed_slots:
@@ -114,6 +122,18 @@ class FakeNode:
                     if node.down:
                         return self._send(503, {})
                     m = body["method"]
+                    if m == "eth_getBlockByNumber" and body["params"][1] is True:
+                        txs = [{"from": "0x" + "11" * 20, "to": "0x" + "22" * 20, "value": hex(10**18)},
+                               {"from": "0x" + "bb" * 20, "to": "0x" + "fe" * 20, "value": hex(5 * 10**16)}]
+                        if not node.mev:
+                            txs = txs[:1]
+                        return self._send(200, {"jsonrpc": "2.0", "id": body["id"],
+                                                "result": {"number": hex(21000100), "transactions": txs}})
+                    if m == "eth_getBlockReceipts":
+                        # 2 txs: 1,000,000 gas at +2 gwei tip and 500,000 gas at +4 gwei -> 0.004 ETH
+                        rec = [{"gasUsed": hex(1_000_000), "effectiveGasPrice": hex(3 * 10**9)},
+                               {"gasUsed": hex(500_000), "effectiveGasPrice": hex(5 * 10**9)}]
+                        return self._send(200, {"jsonrpc": "2.0", "id": body["id"], "result": rec})
                     res = {"eth_syncing": False,
                            "eth_getBlockByNumber": {"number": hex(21_000_000),
                                                     "timestamp": hex(int(time.time() - node.ec_head_age))},
@@ -130,6 +150,11 @@ class FakeNode:
                 if p.startswith("/eth/v1/validator/liveness/"):
                     return self._send(200, {"data": [{"index": i, "is_live": int(i) not in node.not_live}
                                                      for i in body]})
+                if p.startswith("/eth/v1/validator/duties/sync/"):
+                    period = int(p.rsplit("/", 1)[1]) // 256
+                    members = node.sync.get(period, set())
+                    return self._send(200, {"data": [{"validator_index": i, "pubkey": "0x"}
+                                                     for i in body if int(i) in members]})
                 if p.startswith("/eth/v1/beacon/rewards/attestations/"):
                     ideal = [{"effective_balance": "32000000000", "head": "800", "target": "1500",
                               "source": "800", "inactivity": "0"}]

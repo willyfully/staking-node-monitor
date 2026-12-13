@@ -76,6 +76,7 @@ def host_stats(store, host, start, end):
         st[f"p95_{name}"] = _p95(vals)
     for name in ("mem_pct", "swap_pct", "cpu_temp", "disk_temp"):
         vals = col(name)
+        st[f"p95_{name}"] = _p95(vals)
         st[f"max_{name}"] = max(vals) if vals else None
     offs = [abs(v) * 1000 for v in col("clock_offset")]
     st["max_offset_ms"] = max(offs) if offs else None
@@ -240,22 +241,36 @@ def _group_rows(g):
     ]
 
 
+def _pair(a, b):
+    return "n/a" if a is None and b is None else f"{_num(a)} / {_num(b)}"
+
+
+HOST_LEGEND = [
+    "CPU: share of CPU time busy. iowait: share of CPU time waiting for the disks.",
+    "Disk I/O busy: share of time the busiest disk is working. Disk temp: hottest disk.",
+    "avg = average, p95 = value not exceeded 95% of the time, max = highest value.",
+]
+
+
 def _host_rows(h):
     s = {w: h["stats"][w] for w, _ in WINDOWS}
+
+    def pair(first, second):
+        return [_pair(s[w].get(first), s[w].get(second)) for w, _ in WINDOWS]
+
+    def trend(key):
+        return _trend(s["24h"].get(key), s["7d"].get(key), higher_is_better=False)
     return [
-        ("CPU avg / p95", [f"{_num(s[w].get('avg_cpu_pct'))} / {_num(s[w].get('p95_cpu_pct'))}%"
-                           for w, _ in WINDOWS], ""),
-        ("iowait avg / p95", [f"{_num(s[w].get('avg_iowait_pct'))} / {_num(s[w].get('p95_iowait_pct'))}%"
-                              for w, _ in WINDOWS],
-         _trend(s["24h"].get("p95_iowait_pct"), s["7d"].get("p95_iowait_pct"), higher_is_better=False)),
-        ("Disk I/O busy p95", [_num(s[w].get("p95_disk_util_pct"), "{:.0f}%") for w, _ in WINDOWS],
-         _trend(s["24h"].get("p95_disk_util_pct"), s["7d"].get("p95_disk_util_pct"), higher_is_better=False)),
-        ("Memory max", [_num(s[w].get("max_mem_pct"), "{:.0f}%") for w, _ in WINDOWS], ""),
-        ("Swap max", [_num(s[w].get("max_swap_pct"), "{:.0f}%") for w, _ in WINDOWS], ""),
-        ("CPU temperature max", [_num(s[w].get("max_cpu_temp"), "{:.0f}°C") for w, _ in WINDOWS], ""),
-        ("Disk temperature max", [_num(s[w].get("max_disk_temp"), "{:.0f}°C") for w, _ in WINDOWS], ""),
-        ("Clock offset max", [_num(s[w].get("max_offset_ms"), "{:.0f} ms") for w, _ in WINDOWS], ""),
-        ("Exporter reachable", [_pct(s[w].get("reachable")) for w, _ in WINDOWS], ""),
+        ("CPU % (avg / p95)", pair("avg_cpu_pct", "p95_cpu_pct"), trend("p95_cpu_pct")),
+        ("iowait % (avg / p95)", pair("avg_iowait_pct", "p95_iowait_pct"), trend("p95_iowait_pct")),
+        ("Disk I/O busy % (avg / p95)", pair("avg_disk_util_pct", "p95_disk_util_pct"),
+         trend("p95_disk_util_pct")),
+        ("Memory used % (p95 / max)", pair("p95_mem_pct", "max_mem_pct"), trend("p95_mem_pct")),
+        ("Swap used % (p95 / max)", pair("p95_swap_pct", "max_swap_pct"), trend("p95_swap_pct")),
+        ("CPU temp °C (p95 / max)", pair("p95_cpu_temp", "max_cpu_temp"), trend("p95_cpu_temp")),
+        ("Disk temp °C (p95 / max)", pair("p95_disk_temp", "max_disk_temp"), trend("p95_disk_temp")),
+        ("Clock offset ms (max)", [_num(s[w].get("max_offset_ms")) for w, _ in WINDOWS], ""),
+        ("Exporter reachable %", [_num(s[w].get("reachable"), "{:.2f}") for w, _ in WINDOWS], ""),
         ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),
     ]
 
@@ -300,7 +315,7 @@ def render_text(d):
             out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
         out.append("")
     if d["hosts"]:
-        out += ["MACHINES", "=" * len(header)]
+        out += ["MACHINES", "=" * len(header)] + HOST_LEGEND + [""]
         for h in d["hosts"]:
             out.append(f"host {h['name']}")
             out += [f"  {_disk_line(x)}" for x in h["disks"]]
@@ -355,7 +370,8 @@ def render_html(d):
             parts.append(f"<br><span style='color:#d93025'>Now failing: {e(c['last']['problems'])}</span>")
         parts.append(_table_html(_client_rows(c)))
     if d["hosts"]:
-        parts.append("<h3>Machines</h3>")
+        parts.append("<h3>Machines</h3><p style='color:#5f6368;font-size:13px;margin-top:0'>"
+                     + "<br>".join(e(line) for line in HOST_LEGEND) + "</p>")
         for h in d["hosts"]:
             parts.append(f"<b>host {e(h['name'])}</b>")
             if h["disks"]:

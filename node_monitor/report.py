@@ -54,6 +54,51 @@ def group_stats(store, grp, start, end):
     return st
 
 
+def host_stats(store, host, start, end):
+    rows = store.q("SELECT * FROM host_samples WHERE host=? AND ts>=? AND ts<=?", (host, start, end))
+    st = {"samples": len(rows)}
+    if rows:
+        st["reachable"] = 100.0 * sum(r["reachable"] for r in rows) / len(rows)
+
+    def col(name):
+        return [r[name] for r in rows if r[name] is not None]
+    for name in ("cpu_pct", "iowait_pct", "disk_util_pct"):
+        vals = col(name)
+        st[f"avg_{name}"] = sum(vals) / len(vals) if vals else None
+        st[f"p95_{name}"] = _p95(vals)
+    for name in ("mem_pct", "swap_pct"):
+        vals = col(name)
+        st[f"max_{name}"] = max(vals) if vals else None
+    offs = [abs(v) * 1000 for v in col("clock_offset")]
+    st["max_offset_ms"] = max(offs) if offs else None
+    st["incidents"] = store.q("SELECT COUNT(*) n FROM incidents WHERE key LIKE ? AND key NOT LIKE ? "
+                              "AND opened>=? AND opened<=?",
+                              (f"host:{host}:%", "%:reboot", start, end))[0]["n"]
+    return st
+
+
+def disk_forecast(store, host, now):
+    """Per mount: current usage, growth over 7 days, days until full."""
+    out = []
+    mounts = store.q("SELECT DISTINCT mount FROM host_disks WHERE host=? AND ts>=?", (host, now - 86400))
+    for m in mounts:
+        rows = store.q("SELECT ts, size, avail, used_pct FROM host_disks WHERE host=? AND mount=? "
+                       "AND ts>=? AND ts<=? ORDER BY ts", (host, m["mount"], now - 7 * 86400, now))
+        if not rows:
+            continue
+        first, last = rows[0], rows[-1]
+        d = {"mount": m["mount"], "used_pct": last["used_pct"], "free_gb": last["avail"] / 1e9,
+             "size_gb": last["size"] / 1e9, "growth_gb_day": None, "days_to_full": None}
+        span = last["ts"] - first["ts"]
+        if span >= 6 * 3600:
+            growth = (first["avail"] - last["avail"]) / span * 86400 / 1e9
+            d["growth_gb_day"] = growth
+            if growth > 0.01:
+                d["days_to_full"] = d["free_gb"] / growth
+        out.append(d)
+    return out
+
+
 def _trend(day, week, higher_is_better=True):
     if day is None or week is None:
         return ""
@@ -83,6 +128,11 @@ def build_report(store, cfg, now=None):
             clients_table.append({"name": f"{c.name} ({c.role}) {KIND_LABEL[kind]}", "kind": kind,
                                   "stats": stats, "last": dict(last[0]) if last else None})
 
+    hosts_table = []
+    for h in cfg.hosts:
+        stats = {w: host_stats(store, h.name, now - s, now) for w, s in WINDOWS}
+        hosts_table.append({"name": h.name, "stats": stats, "disks": disk_forecast(store, h.name, now)})
+
     groups_table = []
     for g in cfg.groups:
         vals = store.validators(g.name)
@@ -107,7 +157,7 @@ def build_report(store, cfg, now=None):
         headline = f"{len(open_incs)} open incident(s), worst: {worst}"
     else:
         headline = "All good: no open incidents"
-    data = {"headline": headline, "now": now, "clients": clients_table, "groups": groups_table,
+    data = {"headline": headline, "now": now, "clients": clients_table, "hosts": hosts_table, "groups": groups_table,
             "incidents": [dict(i) for i in incidents],
             "coverage": coverage, "explorer": cfg.explorer_url}
     return render_text(data), render_html(data)
@@ -146,6 +196,31 @@ def _group_rows(g):
     ]
 
 
+def _host_rows(h):
+    s = {w: h["stats"][w] for w, _ in WINDOWS}
+    return [
+        ("CPU avg / p95", [f"{_num(s[w].get('avg_cpu_pct'))} / {_num(s[w].get('p95_cpu_pct'))}%"
+                           for w, _ in WINDOWS], ""),
+        ("iowait avg / p95", [f"{_num(s[w].get('avg_iowait_pct'))} / {_num(s[w].get('p95_iowait_pct'))}%"
+                              for w, _ in WINDOWS],
+         _trend(s["24h"].get("p95_iowait_pct"), s["7d"].get("p95_iowait_pct"), higher_is_better=False)),
+        ("Disk I/O busy p95", [_num(s[w].get("p95_disk_util_pct"), "{:.0f}%") for w, _ in WINDOWS],
+         _trend(s["24h"].get("p95_disk_util_pct"), s["7d"].get("p95_disk_util_pct"), higher_is_better=False)),
+        ("Memory max", [_num(s[w].get("max_mem_pct"), "{:.0f}%") for w, _ in WINDOWS], ""),
+        ("Swap max", [_num(s[w].get("max_swap_pct"), "{:.0f}%") for w, _ in WINDOWS], ""),
+        ("Clock offset max", [_num(s[w].get("max_offset_ms"), "{:.0f} ms") for w, _ in WINDOWS], ""),
+        ("Exporter reachable", [_pct(s[w].get("reachable")) for w, _ in WINDOWS], ""),
+        ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),
+    ]
+
+
+def _disk_line(d):
+    growth = "n/a" if d["growth_gb_day"] is None else f"{d['growth_gb_day']:+.1f} GB/day"
+    full = "" if d["days_to_full"] is None else f", full in ~{d['days_to_full']:.0f} days"
+    return (f"{d['mount']}: {d['used_pct']:.0f}% used, {d['free_gb']:.0f} of {d['size_gb']:.0f} GB free, "
+            f"{growth} (7d){full}")
+
+
 def _counts(g):
     order = ["active", "pending", "exited", "not deposited", "unknown"]
     parts = [f"{g['counts'][k]} {k}" for k in order if g["counts"].get(k)]
@@ -178,6 +253,15 @@ def render_text(d):
         for label, vals, trend in _client_rows(c):
             out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
         out.append("")
+    if d["hosts"]:
+        out += ["MACHINES", "=" * len(header)]
+        for h in d["hosts"]:
+            out.append(f"host {h['name']}")
+            out += [f"  {_disk_line(x)}" for x in h["disks"]]
+            out.append(header)
+            for label, vals, trend in _host_rows(h):
+                out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
+            out.append("")
     out += ["VALIDATORS", "=" * len(header)]
     for g in d["groups"]:
         out.append(f"{g['name']}: {_counts(g)}")
@@ -219,6 +303,14 @@ def render_html(d):
         if c["last"] and not c["last"]["ok"]:
             parts.append(f"<br><span style='color:#d93025'>Now failing: {e(c['last']['problems'])}</span>")
         parts.append(_table_html(_client_rows(c)))
+    if d["hosts"]:
+        parts.append("<h3>Machines</h3>")
+        for h in d["hosts"]:
+            parts.append(f"<b>host {e(h['name'])}</b>")
+            if h["disks"]:
+                parts.append("<ul style='margin:4px 0'>" + "".join(
+                    f"<li>{e(_disk_line(x))}</li>" for x in h["disks"]) + "</ul>")
+            parts.append(_table_html(_host_rows(h)))
     parts.append("<h3>Validators</h3>")
     for g in d["groups"]:
         parts.append(f"<b>{e(g['name'])}</b>: {e(_counts(g))}")

@@ -5,10 +5,12 @@ Email and Discord alerts, plus daily 24h / 7d / 30d reports, for Ethereum stakin
 **Beacon API** and **execution JSON-RPC** directly, so it works with every client and with
 split setups (execution/consensus on one machine, validator clients on others).
 
-It answers two questions:
+It answers three questions:
 
 1. **Are my clients healthy?** Every minute, for every execution + consensus pair.
-2. **Are my validators doing their duties?** Every epoch, for every validator you run.
+2. **Are my machines healthy?** Every minute: disk space, disk I/O, CPU, iowait, memory,
+   swap, load, clock sync, reboots.
+3. **Are my validators doing their duties?** Every epoch, for every validator you run.
 
 ## What it checks
 
@@ -20,13 +22,15 @@ It answers two questions:
 | Attestations | `/eth/v1/validator/liveness/{epoch}` | validators not seen attesting for N epochs in a row (**critical** when a large share of a group is affected, which usually means a validator client is down) |
 | Effectiveness | `/eth/v1/beacon/rewards/attestations/{epoch}` | used in reports (actual vs ideal head/target/source rewards) |
 | Block proposals | proposer duties + block headers | **critical** on a missed proposal; optional info on success |
+| Machine resources | Prometheus `node_exporter` `/metrics` | disk almost full (**critical** above 95%), high iowait or disk I/O, memory or swap pressure, high load, clock not synchronised or drifting, exporter unreachable; info on reboot |
 | Validator status | `/eth/v1/beacon/states/head/validators` | activation, exit, withdrawal (info), slashing (**critical**) |
 
 Every alert includes the measured values and the state of all client pairs at that moment,
-so you can tell at once whether a missed attestation comes from a client or from a
-validator client. When an incident ends you get a recovery message with its duration.
+and machines at that moment, so you can tell at once whether a missed attestation comes
+from a client, a validator client or an overloaded machine. When an incident ends you get a recovery message with its duration.
 
 Noise control: a client must fail several checks in a row before an alert (default 2),
+a machine resource 5 checks (about 5 minutes),
 and an attestation problem must last several epochs (default 2). Critical alerts are
 repeated every few hours while they last (default 6 h).
 
@@ -36,6 +40,9 @@ Sent by email (HTML + plain text) and/or Discord at a fixed UTC time:
 
 - **Clients**: availability, incident count, total and longest downtime, average peers,
   95th percentile head lag, current client version.
+- **Machines**: CPU and iowait (average / 95th percentile), disk I/O, peak memory and swap,
+  clock offset, and for each filesystem the usage, growth per day over 7 days and an
+  estimate of **days until full** (execution client databases keep growing).
 - **Validators** (per group): active / pending / exited counts, attestation rate, missed
   attestations, effectiveness, attestation rewards, blocks proposed / missed.
 - Each metric for **24h, 7d and 30d**, with a trend arrow (24h compared with 7d).
@@ -84,10 +91,18 @@ The service sends a message when it starts and when it stops. To be warned if th
 running the monitor dies, set `heartbeat_url` to a dead man's switch such as
 [healthchecks.io](https://healthchecks.io).
 
+### Machine monitoring
+
+Install node_exporter on each machine (`sudo apt install prometheus-node-exporter`, port
+9100) and add one `[host:NAME]` section per machine. If Rocket Pool or Hyperdrive metrics
+are enabled, a node_exporter may already be running: check its port in the service
+configuration. In LXC containers node_exporter only sees part of the host's resources:
+install it on the hypervisor (e.g. Proxmox) as well and monitor that too.
+
 ### Network access
 
 The monitor needs the beacon API (default port 5052) and the execution JSON-RPC (default
-8545) of each client pair. With Rocket Pool or Hyperdrive, enable the option that exposes
+8545) of each client pair, and node_exporter (9100) on each machine. With Rocket Pool or Hyperdrive, enable the option that exposes
 these ports in the service configuration. Then allow only the monitor's machine in your
 firewall. **Never expose these ports to the internet.**
 

@@ -19,6 +19,14 @@ class FakeNode:
         self.not_live = set()      # indices not live
         self.duties = {}           # epoch -> [(slot, index)]
         self.missed_slots = set()
+        # node_exporter state; counters advance by the given rates per call
+        self.cpu = {"idle": 1000.0, "iowait": 10.0, "user": 100.0, "system": 50.0}
+        self.cpu_rates = {"idle": 7.0, "iowait": 0.5, "user": 2.0, "system": 0.5}  # per scrape, 10 s, 1 CPU
+        self.io_time = 100.0
+        self.io_rate = 1.0
+        self.disk_size = 2_000_000_000_000
+        self.disk_avail = 800_000_000_000
+        self.boot_time = 1_700_000_000
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
@@ -43,9 +51,11 @@ class FakeNode:
                 self.wfile.write(body)
 
             def do_GET(self):
+                p = self.path.split("?")[0]
+                if p == "/metrics":
+                    return self._metrics()
                 if node.down:
                     return self._send(503, {"message": "down"})
-                p = self.path.split("?")[0]
                 head = node.slot() - node.head_lag
                 if p == "/eth/v1/node/syncing":
                     return self._send(200, {"data": {"head_slot": str(head), "sync_distance": str(node.head_lag),
@@ -70,6 +80,31 @@ class FakeNode:
                     prop = next((i for d in node.duties.values() for s, i in d if s == slot), 0)
                     return self._send(200, {"data": {"header": {"message": {"proposer_index": str(prop)}}}})
                 self._send(404, {"message": "unknown " + p})
+
+            def _metrics(self):
+                for k, v in node.cpu_rates.items():
+                    node.cpu[k] += v
+                node.io_time += node.io_rate
+                lines = ["# HELP node_cpu_seconds_total Seconds the CPUs spent in each mode.",
+                         "# TYPE node_cpu_seconds_total counter"]
+                lines += [f'node_cpu_seconds_total{{cpu="0",mode="{k}"}} {v}' for k, v in node.cpu.items()]
+                lines += ["node_load1 0.8",
+                          "node_memory_MemTotal_bytes 3.2e+10", "node_memory_MemAvailable_bytes 1.6e+10",
+                          "node_memory_SwapTotal_bytes 0", "node_memory_SwapFree_bytes 0",
+                          f'node_filesystem_size_bytes{{device="/dev/nvme0n1p2",fstype="ext4",mountpoint="/"}} {node.disk_size}',
+                          f'node_filesystem_avail_bytes{{device="/dev/nvme0n1p2",fstype="ext4",mountpoint="/"}} {node.disk_avail}',
+                          'node_filesystem_size_bytes{device="tmpfs",fstype="tmpfs",mountpoint="/run"} 1e9',
+                          'node_filesystem_avail_bytes{device="tmpfs",fstype="tmpfs",mountpoint="/run"} 1e9',
+                          f'node_disk_io_time_seconds_total{{device="nvme0n1"}} {node.io_time}',
+                          'node_disk_io_time_seconds_total{device="loop0"} 5',
+                          "node_timex_sync_status 1", "node_timex_offset_seconds 0.002",
+                          f"node_boot_time_seconds {node.boot_time}"]
+                body = ("\n".join(lines) + "\n").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", 0))

@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 
-from node_monitor.config import ClientPair, Config, ValidatorGroup
+from node_monitor.config import ClientPair, Config, Host, ValidatorGroup
 from node_monitor.main import Monitor
 from node_monitor.notify import _split
 from node_monitor.report import build_report
@@ -60,6 +60,7 @@ class MonitorTest(unittest.TestCase):
                        ClientPair("hd", "fallback", self.fallback.url, self.fallback.url)]
         cfg.groups = [ValidatorGroup("rp1", keys_dir=os.path.join(self.tmp, "rp1")),
                       ValidatorGroup("hd", keys_command=f"cat {self.tmp}/hd_keys.txt")]
+        cfg.hosts = [Host("ecc", self.primary.url + "/metrics")]
         self.cfg = cfg
         self.rec = Recorder()
         self.mon = Monitor(cfg, store=Store(":memory:"), notifier=self.rec)
@@ -162,6 +163,53 @@ class MonitorTest(unittest.TestCase):
                 f.write(text)
             with open(out + ".html", "w") as f:
                 f.write(html)
+
+    def test_hosts(self):
+        now = int(time.time())
+        self.mon.check_hosts(now)
+        self.mon.check_hosts(now + 10)
+        h = self.mon.host_last["ecc"]
+        self.assertAlmostEqual(h["iowait_pct"], 5.0, places=1)
+        self.assertAlmostEqual(h["cpu_pct"], 25.0, places=1)
+        self.assertAlmostEqual(h["disk_util_pct"], 10.0, places=1)
+        self.assertEqual(len(h["disks"]), 1)           # tmpfs ignored
+        self.assertAlmostEqual(h["disks"][0]["used_pct"], 60.0)
+        self.assertEqual(self.rec.msgs, [])
+        # disk fills to 96% and iowait goes up: alert only after 5 checks
+        self.primary.disk_avail = 80_000_000_000
+        self.primary.cpu_rates = {"idle": 3.0, "iowait": 5.0, "user": 1.5, "system": 0.5}
+        for i in range(4):
+            self.mon.check_hosts(now + 20 + 10 * i)
+        self.assertEqual(self.rec.msgs, [])
+        self.mon.check_hosts(now + 60)
+        titles = sorted(m[1] for m in self.rec.msgs)
+        self.assertEqual(len(titles), 2, titles)
+        self.assertIn("critical", self.rec.levels())
+        self.assertTrue(any("disk / 96% full" in t for t in titles))
+        self.assertTrue(any("iowait 50%" in t for t in titles))
+        # host detail appears in client alerts
+        self.assertIn("host ecc: CPU", self.rec.msgs[0][2])
+        # recovery + reboot
+        self.rec.clear()
+        self.primary.disk_avail = 800_000_000_000
+        self.primary.cpu_rates = {"idle": 7.0, "iowait": 0.5, "user": 2.0, "system": 0.5}
+        self.primary.boot_time += 3600
+        self.mon.check_hosts(now + 70)
+        lv = sorted(self.rec.levels())
+        self.assertEqual(lv, ["info", "resolved", "resolved"])
+        # report with disk forecast: simulate 7 days of growth 50 GB/day
+        for day in range(8):
+            self.mon.store.x("INSERT INTO host_disks VALUES (?,?,?,?,?,?)",
+                             (now - (7 - day) * 86400, "ecc", "/", 2_000_000_000_000,
+                              1_000_000_000_000 - day * 50_000_000_000, 50.0 + day * 2.5))
+        text, html = build_report(self.mon.store, self.cfg, now=now + 100)
+        self.assertIn("MACHINES", text)
+        self.assertIn("+50.0 GB/day", text)
+        self.assertIn("full in ~13 days", text)
+        out = os.environ.get("REPORT_OUT")
+        if out:
+            with open(out + "_hosts.txt", "w") as f:
+                f.write(text)
 
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))

@@ -69,6 +69,23 @@ CREATE TABLE IF NOT EXISTS validator_events (
     new_status TEXT
 );
 
+CREATE TABLE IF NOT EXISTS host_samples (
+    ts INTEGER NOT NULL,
+    host TEXT NOT NULL,
+    reachable INTEGER NOT NULL,
+    cpu_pct REAL, iowait_pct REAL, load1 REAL, ncpu INTEGER,
+    mem_pct REAL, swap_pct REAL, disk_util_pct REAL, clock_offset REAL
+);
+CREATE INDEX IF NOT EXISTS idx_host_samples ON host_samples(host, ts);
+
+CREATE TABLE IF NOT EXISTS host_disks (
+    ts INTEGER NOT NULL,
+    host TEXT NOT NULL,
+    mount TEXT NOT NULL,
+    size INTEGER, avail INTEGER, used_pct REAL
+);
+CREATE INDEX IF NOT EXISTS idx_host_disks ON host_disks(host, mount, ts);
+
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -104,6 +121,16 @@ class Store:
         self.x("INSERT INTO client_samples VALUES (?,?,?,?,?,?,?,?,?)",
                (ts, client, kind, int(s["ok"]), int(s["reachable"]), s.get("lag"),
                 s.get("peers"), s.get("version"), "; ".join(s["problems"])))
+
+    def add_host_sample(self, ts, host, s, save_disks):
+        self.x("INSERT INTO host_samples VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+               (ts, host, int(s["reachable"]), s.get("cpu_pct"), s.get("iowait_pct"), s.get("load1"),
+                s.get("ncpu"), s.get("mem_pct"), s.get("swap_pct"), s.get("disk_util_pct"),
+                s.get("clock_offset")))
+        if save_disks:
+            for d in s.get("disks", []):
+                self.x("INSERT INTO host_disks VALUES (?,?,?,?,?,?)",
+                       (ts, host, d["mount"], int(d["size"]), int(d["avail"]), d["used_pct"]))
 
     # --- incidents ---
     def open_incidents(self):
@@ -150,7 +177,8 @@ class Store:
     # --- maintenance ---
     def prune(self, retention_days):
         cutoff = int(time.time()) - retention_days * 86400
-        for table in ("client_samples", "epochs", "proposals", "validator_events"):
+        for table in ("client_samples", "epochs", "proposals", "validator_events", "host_samples",
+                      "host_disks"):
             self.db.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
         self.db.execute("DELETE FROM incidents WHERE closed IS NOT NULL AND closed < ?", (cutoff,))
         self.db.commit()

@@ -21,6 +21,12 @@ class ValidatorGroup:
 
 
 @dataclass
+class Host:
+    name: str
+    node_exporter_url: str
+
+
+@dataclass
 class Thresholds:
     fail_checks_before_alert: int = 2
     cc_max_head_lag_slots: int = 3
@@ -31,6 +37,15 @@ class Thresholds:
     critical_missed_ratio: float = 0.5
     reminder_hours: float = 6.0
     retention_days: int = 90
+    host_checks_before_alert: int = 5
+    disk_warning_pct: float = 85.0
+    disk_critical_pct: float = 95.0
+    mem_max_pct: float = 90.0
+    swap_max_pct: float = 50.0
+    iowait_max_pct: float = 30.0
+    disk_util_max_pct: float = 90.0
+    load_per_cpu_max: float = 2.0
+    clock_max_offset_ms: float = 100.0
 
 
 @dataclass
@@ -70,6 +85,7 @@ class Config:
     discord: DiscordConfig = field(default_factory=DiscordConfig)
     clients: list = field(default_factory=list)
     groups: list = field(default_factory=list)
+    hosts: list = field(default_factory=list)
 
 
 def _levels(value):
@@ -133,6 +149,9 @@ def load_config(path):
                 beacon_url=s.get("beacon_url", "").rstrip("/"),
                 execution_url=s.get("execution_url", "").rstrip("/"),
             ))
+        elif section.startswith("host:"):
+            cfg.hosts.append(Host(name=section.split(":", 1)[1].strip(),
+                                  node_exporter_url=parser[section].get("node_exporter_url", "").strip()))
         elif section.startswith("validators:"):
             s = parser[section]
             cfg.groups.append(ValidatorGroup(

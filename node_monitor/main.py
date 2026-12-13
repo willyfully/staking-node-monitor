@@ -12,6 +12,7 @@ from . import __version__
 from .apis import ApiError, BeaconClient, ExecutionClient
 from .checks import SlotClock, check_consensus, check_execution, describe_cc, describe_ec
 from .config import load_config
+from . import hosts as hostmon
 from .incidents import IncidentTracker
 from .notify import Notifier
 from .report import build_report
@@ -40,6 +41,10 @@ class Monitor:
         self.ecs = {c.name: ExecutionClient(c.execution_url, cfg.request_timeout) for c in cfg.clients}
         self.clock = None
         self.last = {}  # latest check results per client: {"cc": ..., "ec": ...}
+        self.host_last = {}
+        self.host_prev = {}
+        self.host_keys = {}
+        self.last_disk_save = 0
 
     # ---------- chain clock ----------
     def ensure_clock(self):
@@ -77,6 +82,11 @@ class Monitor:
                 label = "Execution" if kind == "ec" else "Consensus"
                 mark = "OK  " if s["ok"] else "FAIL"
                 lines.append(f"  [{mark}] {c.name} ({c.role}) {label}: {desc(s)}")
+        for h in self.cfg.hosts:
+            s = self.host_last.get(h.name)
+            if s is not None:
+                mark = "OK  " if not hostmon.problems(s, self.th) else "WARN"
+                lines.append(f"  [{mark}] host {h.name}: {hostmon.describe(s)}")
         return lines
 
     def client_details(self, client, kind, s):
@@ -84,7 +94,7 @@ class Monitor:
         lines = [f"{client.name} ({client.role}) {label} client",
                  f"URL: {client.execution_url if kind == 'ec' else client.beacon_url}",
                  "Problems:"] + [f"  - {p}" for p in s["problems"]]
-        lines += ["", "All clients now:"] + self.status_lines()
+        lines += ["", "Current state:"] + self.status_lines()
         return "\n".join(lines)
 
     # ---------- checks ----------
@@ -112,8 +122,46 @@ class Monitor:
             self.tracker.observe(
                 f"all:{kind}", all_down, severity="critical",
                 title=f"No healthy {label} client (primary and fallback down)",
-                details="\n".join(["All clients now:"] + self.status_lines()),
+                details="\n".join(["Current state:"] + self.status_lines()),
                 fail_threshold=self.th.fail_checks_before_alert, now=now)
+
+    def check_hosts(self, now):
+        save_disks = now - self.last_disk_save >= 600
+        if save_disks:
+            self.last_disk_save = now
+        for h in self.cfg.hosts:
+            try:
+                metrics = hostmon.fetch(h.node_exporter_url, self.cfg.request_timeout)
+                s, counters = hostmon.snapshot(metrics, self.host_prev.get(h.name), now)
+                self.host_prev[h.name] = counters
+            except hostmon.ApiError as e:
+                s = {"reachable": False, "error": f"node_exporter unreachable: {e}", "disks": []}
+                self.host_prev.pop(h.name, None)
+            self.host_last[h.name] = s
+            self.store.add_host_sample(now, h.name, s, save_disks)
+
+            boot = s.get("boot_time")
+            if boot:
+                known = self.store.get(f"boot:{h.name}")
+                if known and abs(boot - known) > 60:
+                    self.tracker.event("info", f"host {h.name} rebooted",
+                                       f"Host {h.name} was restarted (boot time changed).",
+                                       key=f"host:{h.name}:reboot", now=now)
+                self.store.set(f"boot:{h.name}", boot)
+
+        for h in self.cfg.hosts:
+            s = self.host_last[h.name]
+            active = {f"host:{h.name}:{key}": (sev, msg) for sev, key, msg in hostmon.problems(s, self.th)}
+            known = self.host_keys.setdefault(h.name, set())
+            known |= set(active) | {k for k in self.tracker.open if k.startswith(f"host:{h.name}:")}
+            for key in sorted(known):
+                sev, msg = active.get(key, ("warning", ""))
+                threshold = (self.th.fail_checks_before_alert if key.endswith(":exporter")
+                             else self.th.host_checks_before_alert)
+                self.tracker.observe(
+                    key, key in active, severity=sev, title=f"host {h.name}: {msg}",
+                    details="\n".join([f"Host {h.name}: {msg}", "", "Current state:"] + self.status_lines()),
+                    fail_threshold=threshold, now=now)
 
     def refresh_validators(self, now, force=False):
         last = self.store.get("validators_refreshed", 0)
@@ -165,7 +213,7 @@ class Monitor:
             links = "\n".join(f"  {self.cfg.explorer_url}/validator/{i}" for i in missed[:20])
             more = f"\n  … and {len(missed) - 20} more" if len(missed) > 20 else ""
             details = (f"Group {grp}, epoch {target}: {len(missed)}/{active} validators "
-                       f"not seen attesting.\n{links}{more}\n\nAll clients now:\n"
+                       f"not seen attesting.\n{links}{more}\n\nCurrent state:\n"
                        + "\n".join(self.status_lines()))
             self.tracker.observe(
                 f"validators:{grp}:attestations", bool(missed),
@@ -180,7 +228,7 @@ class Monitor:
                 if status == "missed":
                     self.tracker.event("critical", f"{grp}: MISSED block proposal (validator {idx}, slot {slot})",
                                        f"Validator {idx} ({grp}) missed its proposal at slot {slot}.\n{link}\n\n"
-                                       "All clients now:\n" + "\n".join(self.status_lines()),
+                                       "Current state:\n" + "\n".join(self.status_lines()),
                                        key=f"proposal:{grp}", now=now)
                 elif self.cfg.notify_proposals:
                     self.notifier.send("info", f"{grp}: block proposed (validator {idx}, slot {slot})", link)
@@ -225,6 +273,7 @@ class Monitor:
     def tick(self, now=None):
         now = now or int(time.time())
         self.ensure_clock()
+        self.check_hosts(now)
         self.check_clients(now)
         if self.clock and self.cfg.groups:
             self.refresh_validators(now)
@@ -236,7 +285,8 @@ class Monitor:
         self.tick()
         active = sum(1 for v in self.store.validators() if v["status"] and v["status"].startswith("active"))
         self.notifier.send("info", f"Node monitor {__version__} started",
-                           f"Watching {len(self.cfg.clients)} client pair(s), {len(self.cfg.groups)} "
+                           f"Watching {len(self.cfg.clients)} client pair(s), {len(self.cfg.hosts)} host(s), "
+                           f"{len(self.cfg.groups)} "
                            f"validator group(s), {active} active validator(s).\n\n"
                            + "\n".join(["Clients:"] + self.status_lines()))
         while True:
@@ -273,6 +323,9 @@ def main(argv=None):
         # Dry run: in-memory database, notifications only logged.
         monitor = Monitor(cfg, store=Store(":memory:"), notifier=LogNotifier())
         monitor.ensure_clock()
+        monitor.check_hosts(int(time.time()) - 5)
+        time.sleep(5)  # CPU and disk rates need two samples
+        monitor.check_hosts(int(time.time()))
         monitor.check_clients(int(time.time()))
         print("\n".join(monitor.status_lines()))
         if monitor.clock and cfg.groups:

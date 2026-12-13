@@ -30,10 +30,30 @@ def extract_pubkeys(text):
     return {"0x" + m.lower() for m in PUBKEY_RE.findall(text)}
 
 
+INDEX_LINE_RE = re.compile(r"^\s*(\d+)\s*(?:[#;].*)?$", re.M)
+
+
+def extract_indices(text):
+    """Validator indices: integers alone on a line, or in a comma/space separated list."""
+    return {int(m) for m in INDEX_LINE_RE.findall(text)}
+
+
+def discover(group):
+    """Return (pubkeys, indices) for a group, from every configured source."""
+    keys = discover_pubkeys(group)
+    indices = set()
+    if group.indices:
+        indices |= {int(i) for i in re.split(r"[\s,]+", group.indices.strip()) if i}
+    if group.keys_file:
+        with open(group.keys_file, encoding="utf-8") as f:
+            indices |= extract_indices(f.read())
+    return keys, indices
+
+
 def discover_pubkeys(group):
     """Collect pubkeys from keystore file/dir names and contents (EIP-2335 keystores
-    carry a plaintext "pubkey"), a key list file, or the output of a command."""
-    keys = set()
+    carry a plaintext "pubkey"), a key list file, the config itself, or the output of a command."""
+    keys = extract_pubkeys(group.keys) if group.keys else set()
     if group.keys_dir:
         if not os.path.isdir(group.keys_dir):
             raise FileNotFoundError(f"keys_dir not found: {group.keys_dir}")
@@ -66,14 +86,19 @@ def refresh_validators(beacon, store, groups, now=None):
     known = {r["pubkey"]: dict(r) for r in store.validators()}
     for group in groups:
         try:
-            pubkeys = discover_pubkeys(group)
+            pubkeys, indices = discover(group)
         except Exception as e:
             errors.append(f"{group.name}: key discovery failed: {e}")
             continue
-        if not pubkeys:
+        if not pubkeys and not indices:
             errors.append(f"{group.name}: no validator keys found")
             continue
-        states = {d["validator"]["pubkey"].lower(): d for d in beacon.validators(sorted(pubkeys))}
+        found = beacon.validators(sorted(pubkeys) + [str(i) for i in sorted(indices)])
+        states = {d["validator"]["pubkey"].lower(): d for d in found}
+        missing = indices - {int(d["index"]) for d in found}
+        if missing:
+            errors.append(f"{group.name}: unknown validator index(es) {sorted(missing)}")
+        pubkeys = pubkeys | set(states)
         for pk in pubkeys:
             d = states.get(pk)
             if d is None:

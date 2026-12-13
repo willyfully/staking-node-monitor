@@ -145,7 +145,8 @@ class FakeNode:
                 if p == "/eth/v1/beacon/states/head/validators":
                     out = [{"index": str(i), "status": st,
                             "validator": {"pubkey": pk, "effective_balance": str(eb)}}
-                           for pk, (i, st, eb) in node.validators.items() if pk in body["ids"]]
+                           for pk, (i, st, eb) in node.validators.items()
+                           if pk in body["ids"] or str(i) in body["ids"]]
                     return self._send(200, {"data": out})
                 if p.startswith("/eth/v1/validator/liveness/"):
                     return self._send(200, {"data": [{"index": i, "is_live": int(i) not in node.not_live}

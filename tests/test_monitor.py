@@ -245,6 +245,22 @@ class MonitorTest(unittest.TestCase):
         text, _ = build_report(self.mon.store, self.cfg, now=clock.slot_time((e + 3) * 32))
         self.assertIn("0.03500", text)
 
+    def test_manual_keys_and_indices(self):
+        keys_file = os.path.join(self.tmp, "watch.txt")
+        with open(keys_file, "w") as f:
+            f.write("# watched validators\n102\n")
+        self.cfg.groups = [ValidatorGroup("watch", keys=f"{pk(1)}, {pk(77)}", indices="109, 999",
+                                          keys_file=keys_file)]
+        now = int(time.time())
+        self.mon.check_clients(now)
+        self.mon.refresh_validators(now, force=True)
+        got = {v["pubkey"]: (v["idx"], v["status"]) for v in self.mon.store.validators("watch")}
+        self.assertEqual(got[pk(1)], (101, "active_ongoing"))
+        self.assertEqual(got[pk(2)], (102, "active_ongoing"))      # from index in file
+        self.assertEqual(got[pk(9)], (109, "active_ongoing"))      # from inline index
+        self.assertEqual(got[pk(77)], (None, "not_deposited"))
+        self.assertTrue(any("unknown validator index(es) [999]" in m[1] for m in self.rec.msgs))
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

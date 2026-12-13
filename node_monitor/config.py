@@ -18,6 +18,8 @@ class ValidatorGroup:
     keys_dir: str = ""
     keys_command: str = ""
     keys_file: str = ""
+    keys: str = ""
+    indices: str = ""
 
 
 @dataclass
@@ -161,6 +163,8 @@ def load_config(path):
                 keys_dir=s.get("keys_dir", "").strip(),
                 keys_command=s.get("keys_command", "").strip(),
                 keys_file=s.get("keys_file", "").strip(),
+                keys=s.get("keys", "").strip(),
+                indices=s.get("indices", "").strip(),
             ))
 
     if not cfg.clients:

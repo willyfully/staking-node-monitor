@@ -72,7 +72,11 @@ drop out of attestation checks without any config change. Sources per group:
   (Lighthouse, Teku, Nimbus and Lodestar layouts).
 - `keys_command`: any command whose output contains the public keys, e.g. over SSH for keys
   on another machine.
-- `keys_file`: a text file listing public keys.
+- `keys_file`: a text file listing public keys and/or validator indices, one per line.
+- `keys` / `indices`: public keys or validator indices written directly in the config.
+
+Manual keys and indices avoid giving the monitor SSH access to another machine, and let you
+follow validators that you do not run (a friend's, a pool's). Sources can be combined.
 
 Prysm stores keys in an encrypted wallet, so use `keys_command` or `keys_file` with Prysm.
 Run `--once` after setup to check what was found.

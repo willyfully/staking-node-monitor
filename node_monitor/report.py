@@ -27,7 +27,10 @@ def client_stats(store, client, kind, start, end):
         st["availability"] = 100.0 * sum(r["ok"] for r in rows) / len(rows)
         peers = [r["peers"] for r in rows if r["peers"] is not None]
         st["avg_peers"] = sum(peers) / len(peers) if peers else None
-        st["p95_lag"] = _p95([r["lag"] for r in rows])
+        st["min_peers"] = min(peers) if peers else None
+        lags = [r["lag"] for r in rows if r["lag"] is not None]
+        st["avg_lag"] = sum(lags) / len(lags) if lags else None
+        st["p95_lag"] = _p95(lags)
     incs = store.q("SELECT opened, closed FROM incidents WHERE key=? AND opened<? "
                    "AND (closed IS NULL OR closed>=?)", (f"client:{client}:{kind}", end, start))
     downs = [min(i["closed"] or end, end) - max(i["opened"], start) for i in incs]
@@ -211,38 +214,51 @@ def _ts(ts):
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
+CLIENT_LEGEND = [
+    "Availability: share of checks with no problem. Head lag: slots between the clock and the",
+    "consensus client's head. Head age: age of the latest block seen by the execution client.",
+    "avg = average, p95 = value not exceeded 95% of the time, min = lowest value.",
+]
+VALIDATOR_LEGEND = [
+    "Attestation rate: share of attestations included in time. Effectiveness: rewards earned",
+    "compared with the maximum possible. Rewards are in ETH.",
+]
+
+
 def _client_rows(c):
     s = {w: c["stats"][w] for w, _ in WINDOWS}
-    lag_label = "p95 head lag (slots)" if c["kind"] == "cc" else "p95 head age (s)"
+    lag = "Head lag slots (avg / p95)" if c["kind"] == "cc" else "Head age s (avg / p95)"
     return [
-        ("Availability", [_pct(s[w].get("availability")) for w, _ in WINDOWS],
+        ("Availability %", [_num(s[w].get("availability"), "{:.2f}") for w, _ in WINDOWS],
          _trend(s["24h"].get("availability"), s["7d"].get("availability"))),
-        ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),
-        ("Downtime", [fmt_duration(s[w]["downtime"]) for w, _ in WINDOWS], ""),
-        ("Longest incident", [fmt_duration(s[w]["longest"]) for w, _ in WINDOWS], ""),
-        ("Avg peers", [_num(s[w].get("avg_peers")) for w, _ in WINDOWS], ""),
-        (lag_label, [_num(s[w].get("p95_lag")) for w, _ in WINDOWS],
+        (lag, [_pair(s[w].get("avg_lag"), s[w].get("p95_lag"), "{:.1f}" if c["kind"] == "cc" else "{:.0f}")
+               for w, _ in WINDOWS],
          _trend(s["24h"].get("p95_lag"), s["7d"].get("p95_lag"), higher_is_better=False)),
+        ("Peers (avg / min)", [_pair(s[w].get("avg_peers"), s[w].get("min_peers")) for w, _ in WINDOWS],
+         _trend(s["24h"].get("avg_peers"), s["7d"].get("avg_peers"))),
+        ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),
+        ("Downtime total", [fmt_duration(s[w]["downtime"]) for w, _ in WINDOWS], ""),
+        ("Downtime longest", [fmt_duration(s[w]["longest"]) for w, _ in WINDOWS], ""),
     ]
 
 
 def _group_rows(g):
     s = {w: g["stats"][w] for w, _ in WINDOWS}
     return [
-        ("Attestation rate", [_pct(s[w].get("attestation_rate")) for w, _ in WINDOWS],
+        ("Attestation rate %", [_num(s[w].get("attestation_rate"), "{:.2f}") for w, _ in WINDOWS],
          _trend(s["24h"].get("attestation_rate"), s["7d"].get("attestation_rate"))),
         ("Missed attestations", [_num(s[w].get("missed")) for w, _ in WINDOWS], ""),
-        ("Effectiveness", [_pct(s[w].get("effectiveness")) for w, _ in WINDOWS],
+        ("Effectiveness %", [_num(s[w].get("effectiveness"), "{:.2f}") for w, _ in WINDOWS],
          _trend(s["24h"].get("effectiveness"), s["7d"].get("effectiveness"))),
-        ("Attestation rewards (ETH)", [_num(s[w].get("rewards_eth"), "{:.5f}") for w, _ in WINDOWS], ""),
-        ("Blocks proposed / missed",
+        ("Attestation rewards ETH", [_num(s[w].get("rewards_eth"), "{:.5f}") for w, _ in WINDOWS], ""),
+        ("Blocks (proposed / missed)",
          [f"{s[w]['proposed']} / {s[w]['missed_proposals']}" for w, _ in WINDOWS], ""),
-        ("Block rewards (ETH)", [_num(s[w].get("block_rewards_eth"), "{:.5f}") for w, _ in WINDOWS], ""),
+        ("Block rewards ETH", [_num(s[w].get("block_rewards_eth"), "{:.5f}") for w, _ in WINDOWS], ""),
     ]
 
 
-def _pair(a, b):
-    return "n/a" if a is None and b is None else f"{_num(a)} / {_num(b)}"
+def _pair(a, b, fmt_a="{:.0f}"):
+    return "n/a" if a is None and b is None else f"{_num(a, fmt_a)} / {_num(b)}"
 
 
 HOST_LEGEND = [
@@ -303,7 +319,7 @@ def render_text(d):
     out = [f"Daily report — {_ts(d['now'])}", d["headline"], ""]
     width = 30
     header = f"{'':{width}} {'24h':>10} {'7d':>10} {'30d':>10}  trend"
-    out += ["CLIENTS", "=" * len(header)]
+    out += ["CLIENTS", "=" * len(header)] + CLIENT_LEGEND + [""]
     for c in d["clients"]:
         out.append(c["name"])
         if c["last"] and not c["last"]["ok"]:
@@ -323,7 +339,7 @@ def render_text(d):
             for label, vals, trend in _host_rows(h):
                 out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
             out.append("")
-    out += ["VALIDATORS", "=" * len(header)]
+    out += ["VALIDATORS", "=" * len(header)] + VALIDATOR_LEGEND + [""]
     for g in d["groups"]:
         out.append(f"{g['name']}: {_counts(g)}")
         out.append(header)
@@ -346,6 +362,11 @@ def render_text(d):
     return "\n".join(out)
 
 
+def _legend_html(lines):
+    return ("<p style='color:#5f6368;font-size:13px;margin-top:0'>"
+            + html.escape(" ".join(lines)) + "</p>")
+
+
 def _table_html(rows):
     th = "".join(f"<th style='text-align:right;padding:4px 10px'>{w}</th>" for w, _ in WINDOWS)
     body = ""
@@ -361,7 +382,8 @@ def _table_html(rows):
 def render_html(d):
     e = html.escape
     parts = [f"<div style='font-family:Arial,Helvetica,sans-serif;color:#202124'>"
-             f"<h2>Daily report — {_ts(d['now'])}</h2><p><b>{e(d['headline'])}</b></p><h3>Clients</h3>"]
+             f"<h2>Daily report — {_ts(d['now'])}</h2><p><b>{e(d['headline'])}</b></p><h3>Clients</h3>"
+             + _legend_html(CLIENT_LEGEND)]
     for c in d["clients"]:
         parts.append(f"<b>{e(c['name'])}</b>")
         if c["last"] and c["last"]["version"]:
@@ -370,15 +392,14 @@ def render_html(d):
             parts.append(f"<br><span style='color:#d93025'>Now failing: {e(c['last']['problems'])}</span>")
         parts.append(_table_html(_client_rows(c)))
     if d["hosts"]:
-        parts.append("<h3>Machines</h3><p style='color:#5f6368;font-size:13px;margin-top:0'>"
-                     + "<br>".join(e(line) for line in HOST_LEGEND) + "</p>")
+        parts.append("<h3>Machines</h3>" + _legend_html(HOST_LEGEND))
         for h in d["hosts"]:
             parts.append(f"<b>host {e(h['name'])}</b>")
             if h["disks"]:
                 parts.append("<ul style='margin:4px 0'>" + "".join(
                     f"<li>{e(_disk_line(x))}</li>" for x in h["disks"]) + "</ul>")
             parts.append(_table_html(_host_rows(h)))
-    parts.append("<h3>Validators</h3>")
+    parts.append("<h3>Validators</h3>" + _legend_html(VALIDATOR_LEGEND))
     for g in d["groups"]:
         parts.append(f"<b>{e(g['name'])}</b>: {e(_counts(g))}")
         parts.append(_table_html(_group_rows(g)))

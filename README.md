@@ -83,6 +83,37 @@ Run `--once` after setup to check what was found.
 
 ## Installation
 
+### 1. node_exporter on each machine
+
+[node_exporter](https://github.com/prometheus/node_exporter) is the standard Prometheus agent
+that publishes a machine's CPU, memory, disk, network and clock metrics at
+`http://<machine>:9100/metrics`. The monitor reads that page directly: no Prometheus server
+or Grafana needed. Install it on **every machine** you want to watch, including the one
+running the monitor:
+
+```bash
+sudo apt install prometheus-node-exporter     # Debian / Ubuntu; starts as a systemd service
+curl -s http://localhost:9100/metrics | grep '^node_load1'   # check that it answers
+```
+
+Port 9100 listens on all interfaces. Allow only the machine running the monitor, e.g. with ufw:
+
+```bash
+sudo ufw allow from <monitor-ip> to any port 9100 proto tcp
+```
+
+Notes:
+
+- If Rocket Pool or Hyperdrive metrics are enabled, a node_exporter may already be running
+  in Docker: check its port in the service configuration and use that one instead.
+- In LXC containers node_exporter only sees part of the host's resources: install it on the
+  hypervisor (e.g. Proxmox) as well and monitor that too.
+- Then add one `[host:NAME]` section per machine in `config.ini`.
+
+### 2. The monitor
+
+On the machine that will run it (for example the validator client machine):
+
 ```bash
 sudo git clone https://github.com/willyfully/staking-node-monitor /opt/staking-node-monitor
 sudo chown -R $USER: /opt/staking-node-monitor   # the user that will run the service
@@ -91,15 +122,17 @@ sudo apt install python3-requests      # or: pip install -r requirements.txt
 cp config.example.ini config.ini && chmod 600 config.ini
 nano config.ini
 
-python3 -m node_monitor -c config.ini --once         # dry run: client status + validators found
+python3 -m node_monitor -c config.ini --once         # dry run: clients, machines, validators found
 python3 -m node_monitor -c config.ini --test-notify  # test email / Discord
 python3 -m node_monitor -c config.ini --report-now   # send a report now
 ```
 
-Run it as a service (edit `User` and paths in the unit file first):
+### 3. Run it as a service
+
+Edit `User` and paths in `node-monitor.service` first, then:
 
 ```bash
-sudo mkdir -p /var/lib/node-monitor && sudo chown USER /var/lib/node-monitor
+sudo mkdir -p /var/lib/node-monitor && sudo chown $USER: /var/lib/node-monitor
 sudo cp node-monitor.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now node-monitor
 journalctl -u node-monitor -f
@@ -108,14 +141,6 @@ journalctl -u node-monitor -f
 The service sends a message when it starts and when it stops. To be warned if the machine
 running the monitor dies, set `heartbeat_url` to a dead man's switch such as
 [healthchecks.io](https://healthchecks.io).
-
-### Machine monitoring
-
-Install node_exporter on each machine (`sudo apt install prometheus-node-exporter`, port
-9100) and add one `[host:NAME]` section per machine. If Rocket Pool or Hyperdrive metrics
-are enabled, a node_exporter may already be running: check its port in the service
-configuration. In LXC containers node_exporter only sees part of the host's resources:
-install it on the hypervisor (e.g. Proxmox) as well and monitor that too.
 
 ### Network access
 

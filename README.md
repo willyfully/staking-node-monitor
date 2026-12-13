@@ -67,7 +67,7 @@ Run `--once` after setup to check what was found.
 ## Installation
 
 ```bash
-sudo git clone https://github.com/<you>/staking-node-monitor /opt/staking-node-monitor
+sudo git clone https://github.com/willyfully/staking-node-monitor /opt/staking-node-monitor
 cd /opt/staking-node-monitor
 sudo apt install python3-requests      # or: pip install -r requirements.txt
 cp config.example.ini config.ini && chmod 600 config.ini

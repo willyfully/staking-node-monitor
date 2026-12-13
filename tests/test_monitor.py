@@ -123,25 +123,26 @@ class MonitorTest(unittest.TestCase):
         proposed = [m for m in self.rec.msgs if "block proposed" in m[1]][0]
         self.assertIn("0.0810 ETH", proposed[1])          # 0.031 CL + 0.05 MEV
         self.assertIn("MEV", proposed[2])
-        self.assertNotIn("warning", lv)        # one epoch with misses: no alert yet
+        self.assertNotIn("warning", lv)        # one miss: not offline yet
         self.rec.clear()
-        # second epoch with misses (on-chain, from attestation rewards) -> warning listing totals
+        # second miss in a row for validator 102 -> offline -> warning
         self.mon.check_epochs(at_epoch(e + 1))
         self.assertEqual(self.rec.levels(), ["warning"])
+        self.assertIn("1/3 validator(s) offline", self.rec.msgs[0][1])
         self.assertIn("validator 102  ×2", self.rec.msgs[0][2].replace("https://beaconcha.in/validator/102", "validator 102"))
-        self.assertIn("1/3 offline in epoch", self.rec.msgs[0][1])
-        # more validators go offline: one message for that epoch, none when nothing new
+        # everyone misses: they count as offline only at their second miss in a row
         self.primary.not_live = {101, 102, 103}
         self.rec.clear()
         self.mon.check_epochs(at_epoch(e + 2))
+        self.assertEqual(self.rec.msgs, [])
+        self.mon.check_epochs(at_epoch(e + 3))
         self.assertEqual(len(self.rec.msgs), 1, [m[1] for m in self.rec.msgs])
         self.assertIn("2 more validator(s) offline — 3/3 offline", self.rec.msgs[0][1])
         self.assertIn("0/3 online", self.rec.msgs[0][2])
         self.rec.clear()
-        self.mon.check_epochs(at_epoch(e + 3))
         self.mon.check_epochs(at_epoch(e + 4))
         self.assertEqual(self.rec.msgs, [])
-        # recovery after 2 clean epochs, with the full total
+        # recovery once nobody has been offline for 2 epochs, with the full total
         self.primary.not_live = set()
         base = e + 4
         self.mon.check_epochs(at_epoch(base + 1))
@@ -322,7 +323,7 @@ keys_dir = /tmp
         with contextlib.redirect_stdout(out):
             check_config(path)
         text = out.getvalue()
-        self.assertIn("[thresholds] missed_window_epochs = 4", text)
+        self.assertIn("[thresholds] missed_epochs_before_alert = 2", text)
         self.assertIn("[thresholds] critical_missed_ratio", text.split("Obsolete")[1])
         self.assertNotIn("check_interval", text)
 
@@ -338,6 +339,18 @@ keys_dir = /tmp
         self.cfg.daily_report_time = "06:30"
         self.mon.maybe_report(now)
         self.assertEqual(store.get("next_report"), now + 1800)
+
+    def test_isolated_misses_do_not_alert(self):
+        now = int(time.time())
+        self.mon.check_clients(now)
+        self.mon.refresh_validators(now, force=True)
+        clock = self.mon.clock
+        e = clock.epoch()
+        # a different validator misses each epoch: nobody misses twice in a row
+        for i, idx in enumerate([101, 102, 103, 101, 102, 103]):
+            self.primary.not_live = {idx}
+            self.mon.check_epochs(clock.slot_time((e + i) * 32 + 20))
+        self.assertEqual([m for m in self.rec.msgs if "offline" in m[1]], [])
 
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))

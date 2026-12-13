@@ -355,37 +355,48 @@ class Monitor:
             text += "\nMissed attestations per validator:\n" + self.validator_list(ordered, counts)
         return text, total
 
+    def offline_set(self, rows_by_epoch, epoch):
+        """Validators that missed their attestation in each of the K epochs ending at `epoch`
+        (K = missed_epochs_before_alert). None when an epoch of that run has no data."""
+        k = max(1, self.th.missed_epochs_before_alert)
+        sets = [rows_by_epoch.get(e) for e in range(epoch - k + 1, epoch + 1)]
+        if any(x is None for x in sets):
+            return None
+        return set.intersection(*[set(x[1]) for x in sets])
+
     def evaluate_attestations(self, grp, epoch, now):
-        """Alert when misses occur in at least N of the last W epochs. While the alert lasts,
-        send a message for each epoch where more validators go offline; the recovery message
-        (after 2 clean epochs) gives the full total."""
+        """A validator is offline once it has missed K attestations in a row (default 2): an
+        isolated miss is normal and only shows in the daily report. The alert opens when a
+        validator goes offline; while it lasts, a message is sent for each epoch where more
+        validators go offline; it is resolved once no validator has been offline for 2 epochs."""
         key = f"validators:{grp}:attestations"
-        window = self.th.missed_window_epochs
-        rows = self.store.epoch_misses(grp, epoch - window + 1, epoch)
-        if not rows or rows[-1][0] != epoch:
+        k = max(1, self.th.missed_epochs_before_alert)
+        rows = self.store.epoch_misses(grp, epoch - k, epoch)
+        by_epoch = {e: (active, missed) for e, active, missed in rows}
+        if epoch not in by_epoch:
             return  # no data for this epoch
+        offline = self.offline_set(by_epoch, epoch)
+        if offline is None:
+            return  # not enough consecutive epochs of data yet
+        prev = self.offline_set(by_epoch, epoch - 1) or set()
+        active = by_epoch[epoch][0] or len(attesting_by_group(self.store).get(grp, []))
+
         inc = self.tracker.open.get(key)
-        if inc:  # ongoing: resolved after 2 clean epochs in a row
-            failing = any(m for _, _, m in rows[-2:])
-        else:
-            failing = sum(1 for _, _, m in rows if m) >= self.th.missed_epochs_before_alert
-        first = self.clock.epoch(inc["opened"]) - window if inc else epoch - window + 1
+        first = self.clock.epoch(inc["opened"]) - k if inc else epoch - k + 1
         summary, total = self.miss_summary(grp, first, epoch)
         state = "\n\nCurrent state:\n" + "\n".join(self.status_lines())
-
-        offline = sorted(rows[-1][2])
-        active = rows[-1][1] or len(attesting_by_group(self.store).get(grp, []))
-        prev = set(rows[-2][2]) if len(rows) > 1 and rows[-2][0] == epoch - 1 else set()
-        head = (f"Epoch {epoch}: {len(offline)}/{active} validators offline, "
-                f"{active - len(offline)}/{active} online.")
+        head = (f"Epoch {epoch}: {len(offline)}/{active} validators offline "
+                f"({k} missed attestations in a row), {active - len(offline)}/{active} online.")
+        offline_list = f"\nOffline:\n{self.validator_list(sorted(offline))}" if offline else ""
         self.tracker.observe(
-            key, failing, severity="warning",
-            title=f"{grp}: missed attestations — {len(offline)}/{active} offline in epoch {epoch}",
-            details=f"{head}\n\n{summary}{state}", fail_threshold=1, now=now)
+            key, bool(offline), severity="warning",
+            title=f"{grp}: {len(offline)}/{active} validator(s) offline (epoch {epoch})",
+            details=f"{head}{offline_list}\n\n{summary}{state}",
+            fail_threshold=1, ok_threshold=2, now=now)
 
-        new = sorted(set(offline) - prev)
-        if inc and failing and new:
-            back = sorted(prev - set(offline))
+        new = sorted(offline - prev)
+        if inc and new:
+            back = sorted(prev - offline)
             lines = [head, "", f"Newly offline ({len(new)}):", self.validator_list(new)]
             if back:
                 lines += [f"Back online ({len(back)}):", self.validator_list(back)]

@@ -51,7 +51,10 @@ def check_consensus(beacon, clock, th):
     p = s["problems"]
     if s["is_syncing"]:
         p.append(f"syncing (sync distance {s['sync_distance']})")
-    if s["lag"] > th.cc_max_head_lag_slots:
+        lag, s["lag"] = s["lag"], None  # keep head lag statistics for a running node only
+    else:
+        lag = s["lag"]
+    if not s["is_syncing"] and lag > th.cc_max_head_lag_slots:
         p.append(f"head is {s['lag']} slots behind (max {th.cc_max_head_lag_slots})")
     if s["is_optimistic"]:
         p.append("optimistic mode (execution client not validating)")
@@ -87,7 +90,8 @@ def check_execution(ec, th):
             p.append(f"syncing ({behind} blocks behind)")
         except (KeyError, TypeError, ValueError):
             p.append("syncing")
-    if s["lag"] > th.ec_max_head_age_seconds:
+        s["lag"] = None  # head age is meaningless while syncing (often the genesis block)
+    elif s["lag"] > th.ec_max_head_age_seconds:
         p.append(f"latest block is {s['lag']:.0f}s old (max {th.ec_max_head_age_seconds}s)")
     if s["peers"] < th.ec_min_peers:
         p.append(f"low peer count ({s['peers']} < {th.ec_min_peers})")
@@ -98,7 +102,8 @@ def check_execution(ec, th):
 def describe_cc(s):
     if not s["reachable"]:
         return s["problems"][0]
-    return (f"head lag {s['lag']} slots · sync distance {s.get('sync_distance')} · "
+    lag = "n/a (syncing)" if s["lag"] is None else f"{s['lag']} slots"
+    return (f"head lag {lag} · sync distance {s.get('sync_distance')} · "
             f"peers {s['peers']} · optimistic {'yes' if s.get('is_optimistic') else 'no'} · "
             f"EL offline {'yes' if s.get('el_offline') else 'no'}"
             + (f" · {s['version']}" if s.get("version") else ""))
@@ -107,5 +112,6 @@ def describe_cc(s):
 def describe_ec(s):
     if not s["reachable"]:
         return s["problems"][0]
-    return (f"block {s.get('block_number')} · head age {s['lag']:.0f}s · peers {s['peers']}"
+    age = "n/a (syncing)" if s["lag"] is None else f"{s['lag']:.0f}s"
+    return (f"block {s.get('block_number')} · head age {age} · peers {s['peers']}"
             + (f" · {s['version']}" if s.get("version") else ""))

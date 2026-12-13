@@ -357,6 +357,16 @@ keys_dir = /tmp
             self.mon.check_epochs(clock.slot_time((e + i) * 32 + 20))
         self.assertEqual([m for m in self.rec.msgs if "offline" in m[1]], [])
 
+    def test_syncing_clients_have_no_lag(self):
+        from node_monitor.checks import check_consensus, describe_cc, describe_ec
+        self.primary.head_lag = 5000  # fake node reports is_syncing above 32 slots
+        cc = check_consensus(self.mon.beacons["ecc"], self.mon.clock, self.cfg.thresholds)
+        self.assertIsNone(cc["lag"])
+        self.assertIn("syncing", cc["problems"][0])
+        self.assertIn("n/a (syncing)", describe_cc(cc))
+        ec = {"reachable": True, "lag": None, "block_number": 1, "peers": 3, "problems": []}
+        self.assertIn("n/a (syncing)", describe_ec(ec))
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

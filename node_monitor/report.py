@@ -111,11 +111,15 @@ def disk_forecast(store, host, now):
     return out
 
 
-def _trend(day, week, higher_is_better=True):
+def _trend(day, week, higher_is_better=True, relative=False):
+    """▲ better / ▼ worse / = stable. Percent-of-success rows (availability, attestation rate,
+    effectiveness) move on 0.05 points; measured quantities (lag, peers, resources) only when
+    they change by more than 10% and at least 1 unit, so noise does not flip the arrow."""
     if day is None or week is None:
         return ""
     diff = day - week
-    if abs(diff) < 0.05:
+    tolerance = max(1.0, 0.1 * abs(week)) if relative else 0.05
+    if abs(diff) < tolerance:
         return "="
     better = diff > 0 if higher_is_better else diff < 0
     return "▲" if better else "▼"
@@ -159,7 +163,10 @@ def build_report(store, cfg, now=None):
     day_ago = now - 86400
     incidents = store.q("SELECT * FROM incidents WHERE opened>=? OR closed IS NULL OR closed>=? "
                         "ORDER BY opened", (day_ago, day_ago))
-    expected = 86400 / cfg.check_interval
+    # expected checks since the start of the window, or since the first check if more recent
+    first = store.q("SELECT MIN(ts) t FROM client_samples")[0]["t"]
+    span = now - max(day_ago, first) if first else 0
+    expected = span / cfg.check_interval
     got = store.q("SELECT COUNT(DISTINCT ts) n FROM client_samples WHERE ts>=?", (day_ago,))[0]["n"]
     coverage = min(100.0, 100.0 * got / expected) if expected else None
 
@@ -233,9 +240,9 @@ def _client_rows(c):
          _trend(s["24h"].get("availability"), s["7d"].get("availability"))),
         (lag, [_pair(s[w].get("avg_lag"), s[w].get("p95_lag"), "{:.1f}" if c["kind"] == "cc" else "{:.0f}")
                for w, _ in WINDOWS],
-         _trend(s["24h"].get("p95_lag"), s["7d"].get("p95_lag"), higher_is_better=False)),
+         _trend(s["24h"].get("p95_lag"), s["7d"].get("p95_lag"), higher_is_better=False, relative=True)),
         ("Peers (avg / min)", [_pair(s[w].get("avg_peers"), s[w].get("min_peers")) for w, _ in WINDOWS],
-         _trend(s["24h"].get("avg_peers"), s["7d"].get("avg_peers"))),
+         _trend(s["24h"].get("avg_peers"), s["7d"].get("avg_peers"), relative=True)),
         ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),
         ("Downtime min (total / longest)",
          [_pair(s[w]["downtime"] / 60, s[w]["longest"] / 60) for w, _ in WINDOWS], ""),
@@ -275,7 +282,7 @@ def _host_rows(h):
         return [_pair(s[w].get(first), s[w].get(second)) for w, _ in WINDOWS]
 
     def trend(key):
-        return _trend(s["24h"].get(key), s["7d"].get(key), higher_is_better=False)
+        return _trend(s["24h"].get(key), s["7d"].get(key), higher_is_better=False, relative=True)
     return [
         ("CPU % (avg / p95)", pair("avg_cpu_pct", "p95_cpu_pct"), trend("p95_cpu_pct")),
         ("iowait % (avg / p95)", pair("avg_iowait_pct", "p95_iowait_pct"), trend("p95_iowait_pct")),
@@ -293,7 +300,12 @@ def _host_rows(h):
 
 def _disk_line(d):
     growth = "n/a" if d["growth_gb_day"] is None else f"{d['growth_gb_day']:+.1f} GB/day"
-    full = "" if d["days_to_full"] is None else f", full in ~{d['days_to_full']:.0f} days"
+    if d["days_to_full"] is None:
+        full = ""
+    elif d["days_to_full"] > 3650:
+        full = ", full in more than 10 years"
+    else:
+        full = f", full in ~{d['days_to_full']:.0f} days"
     name = "Disk (system, /)" if d["mount"] == "/" else f"Disk {d['mount']}"
     return (f"{name}: {d['used_pct']:.0f}% used, {d['free_gb']:.0f} of {d['size_gb']:.0f} GB free, "
             f"growth {growth} over 7 days{full}")
@@ -369,11 +381,12 @@ def _legend_html(lines):
 
 
 def _table_html(rows):
-    th = "".join(f"<th style='text-align:right;padding:4px 10px'>{w}</th>" for w, _ in WINDOWS)
+    th = "".join(f"<th style='text-align:right;padding:4px 10px;width:90px'>{w}</th>" for w, _ in WINDOWS)
     body = ""
     for label, vals, trend in rows:
         color = {"▲": "#188038", "▼": "#d93025"}.get(trend, "#5f6368")
-        tds = "".join(f"<td style='text-align:right;padding:4px 10px'>{html.escape(v)}</td>" for v in vals)
+        tds = "".join(f"<td style='text-align:right;padding:4px 10px;width:90px'>{html.escape(v)}</td>"
+                      for v in vals)
         body += (f"<tr><td style='padding:4px 10px;width:200px'>{html.escape(label)}</td>{tds}"
                  f"<td style='color:{color};padding:4px 10px'>{trend}</td></tr>")
     return ("<table style='border-collapse:collapse;font-size:14px;margin-bottom:16px'>"

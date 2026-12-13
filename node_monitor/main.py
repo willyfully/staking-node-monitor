@@ -403,9 +403,11 @@ class Monitor:
 
     def maybe_report(self, now):
         due = self.store.get("next_report")
-        if due is None:
+        if due is None or self.store.get("report_time") != self.cfg.daily_report_time:
+            # first run, or daily_report_time changed in the config: reschedule
             due = int(self.next_report_time(now).timestamp())
             self.store.set("next_report", due)
+            self.store.set("report_time", self.cfg.daily_report_time)
         if now >= due:
             self.send_report(now)
             self.store.set("next_report", int(self.next_report_time(now + 60).timestamp()))

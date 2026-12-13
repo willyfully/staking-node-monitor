@@ -326,6 +326,19 @@ keys_dir = /tmp
         self.assertIn("[thresholds] critical_missed_ratio", text.split("Obsolete")[1])
         self.assertNotIn("check_interval", text)
 
+    def test_report_time_change_reschedules(self):
+        from datetime import datetime, timezone
+        store = self.mon.store
+        store.set("next_report", None)
+        store.x("DELETE FROM kv WHERE key='next_report'")
+        now = int(datetime(2026, 12, 13, 6, 0, tzinfo=timezone.utc).timestamp())
+        self.cfg.daily_report_time = "07:00"
+        self.mon.maybe_report(now)
+        self.assertEqual(store.get("next_report"), now + 3600)
+        self.cfg.daily_report_time = "06:30"
+        self.mon.maybe_report(now)
+        self.assertEqual(store.get("next_report"), now + 1800)
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

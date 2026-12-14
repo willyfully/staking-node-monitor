@@ -181,6 +181,39 @@ for k, (ts, grp) in enumerate(proposals):
     el = int(rnd.lognormvariate(math.log(0.035), 0.6) * GWEI)
     db.execute("INSERT INTO proposals VALUES (?,?,?,?,?,?,?,?)",
                (slot, ts, grp, base + rnd.randint(0, groups[grp][0] - 1), "proposed", cl, el, "MEV"))
+# ---------------------------------------------------------------- inventory, drive health, journal
+inventories = {
+    "node-a": {"os": "Debian GNU/Linux 12 (bookworm)", "kernel": "6.1.0-28-amd64", "cpus": "16",
+               "memory": "64 GiB", "hardware": "ASUS NUC 14 Pro", "bios": "0049 (05/14/2025)"},
+    "validators": {"os": "Debian GNU/Linux 12 (bookworm)", "kernel": "6.1.0-28-amd64", "cpus": "4",
+                   "memory": "8 GiB", "hardware": "QEMU Standard PC (Q35 + ICH9, 2009)"},
+    "node-b": {"os": "Ubuntu 22.04.5 LTS", "kernel": "5.15.0-130-generic", "cpus": "8", "memory": "32 GiB",
+               "hardware": "Intel NUC12WSHi7", "bios": "WSADL357.0088 (08/27/2024)"},
+}
+for host, inv in inventories.items():
+    store.set(f"inventory:{host}", inv)
+drives = {"node-a": [("nvme0", "Samsung SSD 990 PRO 4TB", 4.0, 0.3, 6210, 98.4),
+                     ("nvme1", "WD_BLACK SN850X 8000GB", 2.0, 0.2, 3020, 41.7)],
+          "node-b": [("nvme0", "Samsung SSD 980 PRO 2TB", 23.0, 0.9, 19870, 612.3)]}
+for host, items in drives.items():
+    for disk, model, wear, delta, hours, written in items:
+        for ts, w, h, tb in ((NOW - 30 * 86400, wear - delta, hours - 720, written * 0.95),
+                             (NOW - 3600, wear, hours, written)):
+            store.add_disk_health(ts, host, disk, {"model": model, "wear_pct": w, "spare_pct": 100.0,
+                                                   "media_errors": 0, "power_on_hours": h, "written_tb": tb,
+                                                   "critical_warning": 0})
+store.add_journal(NOW - 6 * 86400 + 4000, "version", "consensus client Lighthouse/v6.0.1 → Lighthouse/v7.0.1",
+                  host="node-b")
+store.add_journal(NOW - 5 * 86400 + 900, "inventory", "kernel: 6.1.0-27-amd64 → 6.1.0-28-amd64", host="node-a")
+store.add_journal(NOW - 5 * 86400 + 600, "reboot", "machine restarted", host="node-a")
+store.add_journal(NOW - 4 * 86400 + 9 * 3600 + 1800, "note", "Cleaned the fan and the heatsink, iowait spike was "
+                  "a backup job, moved it to the night", host="node-b", source="manual")
+store.add_journal(NOW - 2 * 86400 + 7000, "config", "config rocketpool:mevBoost.relays: flashbots, ultrasound → "
+                  "flashbots, ultrasound, titan", host="node-a")
+store.add_journal(NOW - 2 * 86400 + 7000, "config", "container rocketpool_mev-boost: flashbots/mev-boost:1.8 → "
+                  "flashbots/mev-boost:1.9", host="node-a")
+store.add_journal(NOW - 5 * 3600, "validator", "validator 200017: active_exiting → exited_unslashed",
+                  host="rocketpool-2")
 db.commit()
 
 text, html = build_report(store, cfg, NOW)

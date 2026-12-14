@@ -29,6 +29,10 @@ class FakeNode:
         self.disk_size = 2_000_000_000_000
         self.disk_avail = 800_000_000_000
         self.boot_time = 1_700_000_000
+        self.kernel = "6.1.0-27-amd64"
+        self.nvme_wear = 0.07
+        self.nvme_media_errors = 0
+        self.config_client = "nethermind"
         self.cpu_temp = 55.0
         self.nvme_temp = 45.0
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -115,7 +119,25 @@ class FakeNode:
                           f'node_hwmon_temp_celsius{{chip="platform_coretemp_0",sensor="temp2"}} {node.cpu_temp - 5}',
                           f'node_hwmon_temp_celsius{{chip="nvme_nvme0",sensor="temp1"}} {node.nvme_temp}',
                           f'node_hwmon_temp_celsius{{chip="nvme_nvme0",sensor="temp2"}} {node.nvme_temp + 3}',
-                          'smartmon_temperature_celsius_raw_value{disk="/dev/sda",type="sat"} 38']
+                          'smartmon_temperature_celsius_raw_value{disk="/dev/sda",type="sat"} 38',
+                          f'node_uname_info{{machine="x86_64",nodename="n",release="{node.kernel}",sysname="Linux",version="#1"}} 1',
+                          'node_os_info{name="Debian GNU/Linux",pretty_name="Debian GNU/Linux 12 (bookworm)"} 1',
+                          'node_dmi_info{bios_date="01/02/2025",bios_version="1.10",product_name="NUC 13",'
+                          'system_vendor="ASUS",product_serial="XYZ"} 1',
+                          'node_network_speed_bytes{device="enp1s0"} 1.25e+08',
+                          'node_network_speed_bytes{device="veth12"} 1.25e+09',
+                          'node_nvme_info{device="nvme0",firmware_revision="4B2QJXD7",model="Samsung SSD 990 PRO 2TB",'
+                          'serial="S7XX",state="live"} 1',
+                          f'nvme_percentage_used_ratio{{device="nvme0"}} {node.nvme_wear}',
+                          'nvme_available_spare_ratio{device="nvme0"} 1',
+                          f'nvme_media_errors_total{{device="nvme0"}} {node.nvme_media_errors}',
+                          'nvme_critical_warning_total{device="nvme0"} 0',
+                          'nvme_power_on_hours_total{device="nvme0"} 12345',
+                          'nvme_data_units_written_total{device="nvme0"} 3.5e+08',
+                          'smartmon_device_smart_healthy{disk="/dev/sda",type="sat"} 1',
+                          f'staking_config_info{{source="rocketpool",key="root.executionClient",value="{node.config_client}"}} 1',
+                          'staking_config_info{source="rocketpool",key="alertmanager.discordWebhookURL",value="<set>"} 1',
+                          'staking_container_info{name="rocketpool_eth1",image="nethermind/nethermind:1.31.4"} 1']
                 body = ("\n".join(lines) + "\n").encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; version=0.0.4")

@@ -86,6 +86,39 @@ CREATE TABLE IF NOT EXISTS host_disks (
 );
 CREATE INDEX IF NOT EXISTS idx_host_disks ON host_disks(host, mount, ts);
 
+CREATE TABLE IF NOT EXISTS client_hourly (
+    hour INTEGER NOT NULL, client TEXT NOT NULL, kind TEXT NOT NULL,
+    n INTEGER, ok_n INTEGER, lag_avg REAL, lag_p95 REAL, lag_max REAL,
+    peers_avg REAL, peers_min INTEGER, version TEXT,
+    PRIMARY KEY (hour, client, kind)
+);
+
+CREATE TABLE IF NOT EXISTS host_hourly (
+    hour INTEGER NOT NULL, host TEXT NOT NULL,
+    n INTEGER, reachable_n INTEGER,
+    cpu_avg REAL, cpu_p95 REAL, iowait_avg REAL, iowait_p95 REAL, util_avg REAL, util_p95 REAL,
+    mem_avg REAL, mem_max REAL, swap_max REAL, load_max REAL,
+    cpu_temp_avg REAL, cpu_temp_max REAL, disk_temp_avg REAL, disk_temp_max REAL, offset_max REAL,
+    PRIMARY KEY (hour, host)
+);
+
+CREATE TABLE IF NOT EXISTS journal (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    host TEXT,                     -- machine, client or validator group concerned (optional)
+    category TEXT NOT NULL,        -- note, version, inventory, config, reboot, validator, disk
+    text TEXT NOT NULL,
+    source TEXT NOT NULL           -- auto or manual
+);
+CREATE INDEX IF NOT EXISTS idx_journal ON journal(ts);
+
+CREATE TABLE IF NOT EXISTS disk_health (
+    ts INTEGER NOT NULL, host TEXT NOT NULL, disk TEXT NOT NULL, model TEXT,
+    wear_pct REAL, spare_pct REAL, media_errors INTEGER, power_on_hours INTEGER,
+    written_tb REAL, healthy INTEGER, critical_warning INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_disk_health ON disk_health(host, disk, ts);
+
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -205,10 +238,31 @@ class Store:
                "el_source) VALUES (?,?,?,?,?,?,?,?)", (slot, ts, grp, idx, status, cl_gwei, el_gwei, el_source))
 
     # --- maintenance ---
+    # --- journal ---
+    def add_journal(self, ts, category, text, host=None, source="auto"):
+        self.x("INSERT INTO journal(ts, host, category, text, source) VALUES (?,?,?,?,?)",
+               (ts, host, category, text, source))
+
+    def journal(self, since, until=None):
+        return self.q("SELECT * FROM journal WHERE ts>=? AND ts<=? ORDER BY ts, id",
+                      (since, until if until is not None else 2**40))
+
+    # --- disk health ---
+    def add_disk_health(self, ts, host, disk, h):
+        self.x("INSERT INTO disk_health VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+               (ts, host, disk, h.get("model"), h.get("wear_pct"), h.get("spare_pct"), h.get("media_errors"),
+                h.get("power_on_hours"), h.get("written_tb"),
+                None if h.get("healthy") is None else int(h["healthy"]), h.get("critical_warning")))
+
+    # --- maintenance ---
     def prune(self, retention_days):
+        """Delete raw per-minute samples older than retention_days (0 = keep everything).
+        Hourly aggregates, epochs, proposals, incidents, events, disks and the journal are kept."""
+        if retention_days <= 0:
+            return
         cutoff = int(time.time()) - retention_days * 86400
-        for table in ("client_samples", "epochs", "proposals", "validator_events", "host_samples",
-                      "host_disks"):
-            self.db.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
-        self.db.execute("DELETE FROM incidents WHERE closed IS NOT NULL AND closed < ?", (cutoff,))
+        rolled = self.get("rollup_hour", 0)
+        for table in ("client_samples", "host_samples"):
+            # never drop samples that have not been aggregated yet
+            self.db.execute(f"DELETE FROM {table} WHERE ts < ?", (min(cutoff, rolled),))
         self.db.commit()

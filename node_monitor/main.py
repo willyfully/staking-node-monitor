@@ -18,6 +18,7 @@ from .notify import Notifier
 from .report import build_report
 from .store import Store
 from .incidents import fmt_duration
+from .rollup import rollup
 from .validators import (SLASHED, attesting_by_group, check_liveness, check_proposals, check_rewards, refresh_validators,
                          sync_assignments, upcoming_proposals)
 
@@ -25,6 +26,13 @@ log = logging.getLogger("node_monitor")
 
 VALIDATOR_REFRESH_SECONDS = 6 * 3600
 EPOCH_CHECK_FROM_SLOT = 16  # check epoch N-1 once half of epoch N has passed
+
+
+def summarize_inventory(inv):
+    """One line: OS, kernel, CPUs, memory, hardware."""
+    parts = [inv.get("os"), f"kernel {inv['kernel']}" if inv.get("kernel") else None,
+             f"{inv['cpus']} CPUs" if inv.get("cpus") else None, inv.get("memory"), inv.get("hardware")]
+    return " · ".join(p for p in parts if p) or "no details"
 
 
 class LogNotifier:
@@ -146,6 +154,8 @@ class Monitor:
             self.last[c.name] = {"cc": cc, "ec": ec}
             self.store.add_sample(now, c.name, "cc", cc)
             self.store.add_sample(now, c.name, "ec", ec)
+            for kind, smp in (("cc", cc), ("ec", ec)):
+                self.track_version(c, kind, smp.get("version"), now)
 
         for c in self.cfg.clients:
             for kind in ("cc", "ec"):
@@ -167,7 +177,7 @@ class Monitor:
                 fail_threshold=self.th.fail_checks_before_alert, now=now)
 
     def check_hosts(self, now):
-        save_disks = now - self.last_disk_save >= 600
+        save_disks = now - self.last_disk_save >= 3600  # disk usage and health: one snapshot per hour
         if save_disks:
             self.last_disk_save = now
         for h in self.cfg.hosts:
@@ -180,6 +190,9 @@ class Monitor:
                 self.host_prev.pop(h.name, None)
             self.host_last[h.name] = s
             self.store.add_host_sample(now, h.name, s, save_disks)
+            if s["reachable"]:
+                self.track_inventory(h.name, s.get("inventory") or {}, now)
+                self.track_drives(h.name, s.get("drives") or {}, now, save_disks)
 
             boot = s.get("boot_time")
             if boot:
@@ -188,6 +201,7 @@ class Monitor:
                     self.tracker.event("info", f"host {h.name} rebooted",
                                        f"Host {h.name} was restarted (boot time changed).",
                                        key=f"host:{h.name}:reboot", now=now)
+                    self.store.add_journal(int(boot), "reboot", "machine restarted", host=h.name)
                 self.store.set(f"boot:{h.name}", boot)
 
         for h in self.cfg.hosts:
@@ -203,6 +217,76 @@ class Monitor:
                     key, key in active, severity=sev, title=f"host {h.name}: {msg}",
                     details="\n".join([f"Host {h.name}: {msg}", "", "Current state:"] + self.status_lines()),
                     fail_threshold=threshold, now=now)
+
+    def track_version(self, client, kind, version, now):
+        if not version:
+            return
+        key = f"version:{client.name}:{kind}"
+        known = self.store.get(key)
+        self.store.set(key, version)
+        label = "consensus" if kind == "cc" else "execution"
+        if known is None:
+            self.store.add_journal(now, "version", f"{label} client {version}", host=client.name)
+        elif known != version:
+            text = f"{label} client {known} → {version}"
+            self.store.add_journal(now, "version", text, host=client.name)
+            self.notifier.send("info", f"{client.name} ({client.role}) {label} client updated", text)
+
+    def track_inventory(self, host, inv, now):
+        """Journal (and announce) any change of the machine or client configuration."""
+        key = f"inventory:{host}"
+        old = self.store.get(key)
+        self.store.set(key, inv)
+        if old is None:
+            if inv:
+                self.store.add_journal(now, "inventory", "inventory recorded: " + summarize_inventory(inv),
+                                       host=host)
+            return
+        def is_config(item):
+            return item.startswith(("config ", "container "))
+        if not any(is_config(i) for i in old) and any(is_config(i) for i in inv):
+            # first time the collector script reports: record it in one line, not hundreds
+            n = sum(1 for i in inv if is_config(i))
+            self.store.add_journal(now, "config", f"client configuration recorded ({n} settings)", host=host)
+            old = {**old, **{i: v for i, v in inv.items() if is_config(i)}}
+        changes = []
+        for item in sorted(set(old) | set(inv)):
+            before, after = old.get(item), inv.get(item)
+            if before == after:
+                continue
+            category = "config" if is_config(item) else "inventory"
+            if after is None:
+                text = f"{item}: removed (was {before})"
+            elif before is None:
+                text = f"{item}: added ({after})"
+            else:
+                text = f"{item}: {before} → {after}"
+            changes.append((category, text))
+            self.store.add_journal(now, category, text, host=host)
+        if changes:
+            lines = [text for _, text in changes]
+            shown = lines[:20] + ([f"… and {len(lines) - 20} more"] if len(lines) > 20 else [])
+            self.notifier.send("info", f"host {host}: {len(lines)} configuration change(s)",
+                               "\n".join(shown))
+
+    def track_drives(self, host, drives, now, save):
+        """Store disk health hourly; journal and announce new media errors or reallocated sectors."""
+        for disk, d in drives.items():
+            for field, label in (("media_errors", "media errors"), ("reallocated", "reallocated sectors")):
+                value = d.get(field)
+                key = f"{field}:{host}:{disk}"
+                known = self.store.get(key)
+                if value is not None and known is not None and value > known:
+                    text = f"disk {disk}: {label} {known} → {value}"
+                    self.store.add_journal(now, "disk", text, host=host)
+                    self.notifier.send("warning", f"host {host}: {text}",
+                                       f"Host {host}, disk {disk} ({d.get('model', 'unknown model')}): "
+                                       f"{label} went from {known} to {value}. Back up and plan a replacement "
+                                       "if it keeps growing.")
+                if value is not None:
+                    self.store.set(key, value)
+            if save:
+                self.store.add_disk_health(now, host, disk, d)
 
     def refresh_validators(self, now, force=False):
         last = self.store.get("validators_refreshed", 0)
@@ -225,6 +309,7 @@ class Monitor:
             if g.name not in failed:
                 self.tracker.observe(f"discovery:{g.name}", False, now=now)
         for grp, pk, idx, old, new in events:
+            self.store.add_journal(now, "validator", f"validator {idx}: {old} → {new}", host=grp)
             level = "critical" if new in SLASHED else "info"
             link = self.link("validator", idx) if idx is not None else ""
             self.tracker.event(level, f"{grp}: validator {idx} status {old} → {new}",
@@ -447,6 +532,10 @@ class Monitor:
             self.check_epochs(now)
             if self.cfg.notify_duties:
                 self.check_upcoming(now)
+        try:
+            rollup(self.store, now)
+        except Exception:
+            log.exception("Hourly aggregation failed")
         self.maybe_report(now)
         self.heartbeat()
 
@@ -510,6 +599,10 @@ def main(argv=None):
     g.add_argument("--test-notify", action="store_true", help="send a test message and exit")
     g.add_argument("--check-config", action="store_true",
                    help="compare config.ini with config.example.ini: new and obsolete options")
+    g.add_argument("--note", metavar="TEXT", help="add a manual note to the journal (see --host, --at)")
+    g.add_argument("--journal", metavar="DAYS", type=int, help="print the journal of the last DAYS days")
+    p.add_argument("--host", help="with --note: machine, client or validator group concerned")
+    p.add_argument("--at", help="with --note: when it happened, 'YYYY-MM-DD HH:MM' UTC (default: now)")
     g.add_argument("--notify-stop", action="store_true", help="send a 'monitor stopped' message")
     args = p.parse_args(argv)
     logging.basicConfig(level=args.log_level, format="%(asctime)s %(levelname)s %(message)s")
@@ -517,6 +610,19 @@ def main(argv=None):
     if args.check_config:
         return check_config(args.config)
     cfg = load_config(args.config)
+    if args.note or args.journal is not None:
+        store = Store(cfg.database)
+        if args.note:
+            ts = int(time.time())
+            if args.at:
+                ts = int(datetime.strptime(args.at, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
+            store.add_journal(ts, "note", args.note, host=args.host, source="manual")
+            print("Note added.")
+            return 0
+        for row in store.journal(int(time.time()) - args.journal * 86400):
+            when = datetime.fromtimestamp(row["ts"], timezone.utc).strftime("%Y-%m-%d %H:%M")
+            print(f"{when} [{row['category']}] {row['host'] or '-'}: {row['text']}")
+        return 0
     if args.test_notify:
         Notifier(cfg).send("info", "Node monitor test message", "If you can read this, notifications work.")
         return 0

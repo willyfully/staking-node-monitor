@@ -111,6 +111,49 @@ def disk_forecast(store, host, now):
     return out
 
 
+def inventory_line(inv):
+    parts = [inv.get("os"), f"kernel {inv['kernel']}" if inv.get("kernel") else None,
+             f"{inv['cpus']} CPUs" if inv.get("cpus") else None,
+             f"{inv['memory']} RAM" if inv.get("memory") else None, inv.get("hardware"),
+             f"BIOS {inv['bios']}" if inv.get("bios") else None]
+    return " · ".join(p for p in parts if p)
+
+
+def drive_health(store, host, now):
+    """Latest health snapshot per drive (last 2 days) with the wear increase over 30 days."""
+    out = []
+    disks = store.q("SELECT DISTINCT disk FROM disk_health WHERE host=? AND ts>=?", (host, now - 2 * 86400))
+    for row in disks:
+        disk = row["disk"]
+        last = store.q("SELECT * FROM disk_health WHERE host=? AND disk=? AND ts<=? ORDER BY ts DESC LIMIT 1",
+                       (host, disk, now))[0]
+        old = store.q("SELECT wear_pct FROM disk_health WHERE host=? AND disk=? AND ts>=? AND wear_pct IS NOT NULL "
+                      "ORDER BY ts LIMIT 1", (host, disk, now - 30 * 86400))
+        d = dict(last)
+        d["wear_delta"] = (d["wear_pct"] - old[0]["wear_pct"]) if old and d["wear_pct"] is not None else None
+        out.append(d)
+    return out
+
+
+def _drive_line(d):
+    parts = []
+    if d["healthy"] is not None:
+        parts.append("SMART OK" if d["healthy"] else "SMART FAILED")
+    if d["wear_pct"] is not None:
+        delta = f" (+{d['wear_delta']:.1f} pts in 30 days)" if d.get("wear_delta") else ""
+        parts.append(f"wear {d['wear_pct']:.0f}%{delta}")
+    if d["spare_pct"] is not None:
+        parts.append(f"spare {d['spare_pct']:.0f}%")
+    if d["media_errors"] is not None:
+        parts.append(f"{d['media_errors']} media errors")
+    if d["power_on_hours"] is not None:
+        parts.append(f"{d['power_on_hours']:,} h powered on".replace(",", " "))
+    if d["written_tb"] is not None:
+        parts.append(f"{d['written_tb']:.0f} TB written")
+    model = f" ({d['model']})" if d.get("model") else ""
+    return f"Drive {d['disk']}{model}: " + (", ".join(parts) or "no SMART data")
+
+
 def _trend(day, week, higher_is_better=True, relative=False):
     """▲ better / ▼ worse / = stable. Percent-of-success rows (availability, attestation rate,
     effectiveness) move on 0.05 points; measured quantities (lag, peers, resources) only when
@@ -147,7 +190,9 @@ def build_report(store, cfg, now=None):
     hosts_table = []
     for h in cfg.hosts:
         stats = {w: host_stats(store, h.name, now - s, now) for w, s in WINDOWS}
-        hosts_table.append({"name": h.name, "stats": stats, "disks": disk_forecast(store, h.name, now)})
+        inv = store.get(f"inventory:{h.name}") or {}
+        hosts_table.append({"name": h.name, "stats": stats, "disks": disk_forecast(store, h.name, now),
+                            "inventory": inventory_line(inv), "drives": drive_health(store, h.name, now)})
 
     groups_table = []
     for g in cfg.groups:
@@ -176,7 +221,8 @@ def build_report(store, cfg, now=None):
         headline = f"{len(open_incs)} open incident(s), worst: {worst}"
     else:
         headline = "All good: no open incidents"
-    data = {"headline": headline, "now": now, "clients": clients_table, "hosts": hosts_table, "groups": groups_table,
+    journal = [dict(r) for r in store.journal(now - 7 * 86400, now)]
+    data = {"journal": journal, "headline": headline, "now": now, "clients": clients_table, "hosts": hosts_table, "groups": groups_table,
             "incidents": [dict(i) for i in incidents],
             "coverage": coverage, "explorer": cfg.explorer_url,
             "thresholds": threshold_lines(cfg)}
@@ -202,6 +248,8 @@ def threshold_lines(cfg):
             f"CPU iowait above {t.iowait_max_pct:.0f}%, disk I/O busy above {t.disk_util_max_pct:.0f}%, "
             f"load above {t.load_per_cpu_max:g} per CPU",
             f"CPU above {t.cpu_temp_max_c:.0f}°C, disk above {t.disk_temp_max_c:.0f}°C",
+            f"Drive worn above {t.disk_wear_warning_pct:.0f}%, spare blocks below 10%, NVMe critical warning, "
+            "new media errors; failed SMART health check: critical",
             f"Clock offset above {t.clock_max_offset_ms:.0f} ms or clock not synchronised",
             f"Alert after {t.host_checks_before_alert} checks in a row (~{n_host // 60} min)",
         ]),
@@ -328,6 +376,12 @@ def _incident_line(i, now):
     return f"{_ts(i['opened'])} [{i['severity']}] {i['title']} ({state})"
 
 
+def _journal_line(j):
+    who = f" {j['host']}:" if j["host"] else ""
+    note = "NOTE" if j["source"] == "manual" else j["category"]
+    return f"{_ts(j['ts'])} [{note}]{who} {j['text']}"
+
+
 def render_text(d):
     out = [f"Daily report — {_ts(d['now'])}", d["headline"], ""]
     width = 34
@@ -347,7 +401,10 @@ def render_text(d):
         out += ["MACHINES", "=" * len(header)] + HOST_LEGEND + [""]
         for h in d["hosts"]:
             out.append(f"host {h['name']}")
+            if h["inventory"]:
+                out.append(f"  {h['inventory']}")
             out += [f"  {_disk_line(x)}" for x in h["disks"]]
+            out += [f"  {_drive_line(x)}" for x in h["drives"]]
             out.append(header)
             for label, vals, trend in _host_rows(h):
                 out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
@@ -364,6 +421,10 @@ def render_text(d):
         out += [_incident_line(i, d["now"]) for i in d["incidents"]]
     else:
         out.append("No incidents.")
+    out += ["", "JOURNAL (last 7 days)", "=" * len(header)]
+    out += [_journal_line(j) for j in d["journal"][-60:]] or ["Nothing recorded."]
+    if len(d["journal"]) > 60:
+        out.append(f"(… {len(d['journal']) - 60} older entries: python3 -m node_monitor --journal 7)")
     if d["coverage"] is not None:
         out += ["", f"Monitor coverage (24h): {d['coverage']:.1f}% of expected checks"]
     out += ["", "Trend: 24h compared with the 7-day value (▲ better, ▼ worse).",
@@ -409,9 +470,11 @@ def render_html(d):
         parts.append("<h3>Machines</h3>" + _legend_html(HOST_LEGEND))
         for h in d["hosts"]:
             parts.append(f"<b>host {e(h['name'])}</b>")
-            if h["disks"]:
-                parts.append("<ul style='margin:4px 0'>" + "".join(
-                    f"<li>{e(_disk_line(x))}</li>" for x in h["disks"]) + "</ul>")
+            if h["inventory"]:
+                parts.append(f" <span style='color:#5f6368'>{e(h['inventory'])}</span>")
+            lines = [_disk_line(x) for x in h["disks"]] + [_drive_line(x) for x in h["drives"]]
+            if lines:
+                parts.append("<ul style='margin:4px 0'>" + "".join(f"<li>{e(x)}</li>" for x in lines) + "</ul>")
             parts.append(_table_html(_host_rows(h)))
     parts.append("<h3>Validators</h3>" + _legend_html(VALIDATOR_LEGEND))
     for g in d["groups"]:
@@ -422,6 +485,9 @@ def render_html(d):
         parts += [f"<li>{e(_incident_line(i, d['now']))}</li>" for i in d["incidents"]]
     else:
         parts.append("<li>No incidents.</li>")
+    parts.append("</ul><h3>Journal (last 7 days)</h3><ul>")
+    entries = d["journal"][-60:]
+    parts += [f"<li>{e(_journal_line(j))}</li>" for j in entries] or ["<li>Nothing recorded.</li>"]
     parts.append("</ul>")
     if d["coverage"] is not None:
         parts.append(f"<p style='color:#5f6368'>Monitor coverage (24h): {d['coverage']:.1f}% of expected "

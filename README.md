@@ -53,6 +53,29 @@ monitor never queries a third-party API. `explorer_url` (beaconcha.in by default
 used to build clickable links in messages; leave it empty to send no links. The only
 outgoing connections are your SMTP server, your Discord webhook and the optional heartbeat.
 
+### History and journal
+
+Per-minute samples are kept 90 days (`retention_days`), then replaced by **hourly
+aggregates kept forever** (average, 95th percentile, min, max). Epochs, block proposals,
+incidents, disk usage, disk health and the journal are never deleted: about 15 MB a year.
+
+The **journal** records what changes, automatically:
+
+- client versions (`Nimbus v26.10.2 → v26.12.0`, with an info message);
+- machine inventory from node_exporter: OS, kernel, hardware, BIOS, CPUs, memory,
+  filesystems, network link speed, drive models and firmware (serial numbers are never kept);
+- client configuration, from the optional collector script (see below);
+- reboots, validator status changes, new disk media errors;
+- your own **notes**, for what nothing else can see:
+
+  ```bash
+  python3 -m node_monitor -c config.ini --note "Cleaned fan and heatsink" --host node-b
+  python3 -m node_monitor -c config.ini --note "Moved to the cellar" --host node-b --at "2026-12-14 10:30"
+  python3 -m node_monitor -c config.ini --journal 30     # print the last 30 days
+  ```
+
+The daily report shows each machine's inventory and the journal of the last 7 days.
+
 ## Daily report
 
 Sent by email (HTML + plain text) and/or Discord at a fixed UTC time:
@@ -150,6 +173,37 @@ published by node_exporter out of the box. For SATA SSDs and hard drives, either
 Virtual machines and containers usually see no temperature sensors: monitor the physical
 host for those. Check what a machine reports with
 `curl -s http://localhost:9100/metrics | grep -E 'hwmon_temp|smartmon_temperature'`.
+
+**Drive health (optional, recommended).** Wear, spare blocks, media errors, hours and data
+written come from the SMART and NVMe collectors shipped with Debian/Ubuntu's
+`prometheus-node-exporter-collectors`:
+
+```bash
+sudo apt install smartmontools nvme-cli
+systemctl list-timers 'prometheus-node-exporter-*'          # see which collectors exist
+sudo systemctl enable --now prometheus-node-exporter-smartmon.timer prometheus-node-exporter-nvme.timer
+curl -s http://localhost:9100/metrics | grep -E '^(nvme_percentage_used|smartmon_device_smart_healthy)'
+```
+
+**Client configuration (optional).** `scripts/collect_config.py` publishes the Rocket Pool
+Smartnode and Hyperdrive settings (`~/.rocketpool*/user-settings.yml`,
+`~/.hyperdrive*/user-settings.yml`) and the running containers' images through
+node_exporter's textfile collector. The monitor then journals every change (client switched,
+pruning or MEV settings, image upgraded…). Secrets (passwords, API keys, tokens, webhooks,
+keys, credentials in URLs) are never written out. On each machine:
+
+```bash
+sudo git clone https://github.com/willyfully/staking-node-monitor /opt/staking-node-monitor
+sudo python3 /opt/staking-node-monitor/scripts/collect_config.py --print | less   # check what is published
+echo '*/15 * * * * root /usr/bin/python3 /opt/staking-node-monitor/scripts/collect_config.py' \
+  | sudo tee /etc/cron.d/staking-config
+```
+
+The script writes to `/var/lib/prometheus/node-exporter/` (Debian's textfile folder); use
+`--out` for another folder. A node_exporter running in Docker usually does not read that
+folder: install Debian's package next to it on another port
+(`ARGS="--web.listen-address=:9101"` in `/etc/default/prometheus-node-exporter`) and point
+the monitor at that one.
 
 ### 2. The monitor
 

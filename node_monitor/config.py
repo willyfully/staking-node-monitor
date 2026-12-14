@@ -39,7 +39,7 @@ class Thresholds:
     ec_min_peers: int = 10
     missed_epochs_before_alert: int = 2
     reminder_hours: float = 6.0
-    retention_days: int = 90
+    retention_days: int = 90  # raw per-minute samples; hourly aggregates and events are kept forever
     host_checks_before_alert: int = 5
     disk_warning_pct: float = 85.0
     disk_critical_pct: float = 95.0
@@ -51,6 +51,7 @@ class Thresholds:
     clock_max_offset_ms: float = 100.0
     cpu_temp_max_c: float = 85.0
     disk_temp_max_c: float = 70.0
+    disk_wear_warning_pct: float = 80.0
 
 
 @dataclass

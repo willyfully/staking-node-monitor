@@ -13,12 +13,27 @@ WANTED = ("node_cpu_seconds_total", "node_load1", "node_memory_MemTotal_bytes",
           "node_filesystem_size_bytes", "node_filesystem_avail_bytes", "node_disk_io_time_seconds_total",
           "node_timex_sync_status", "node_timex_offset_seconds", "node_boot_time_seconds",
           "node_hwmon_temp_celsius", "node_hwmon_chip_names", "node_thermal_zone_temp",
-          "smartmon_temperature_celsius_raw_value")
+          "smartmon_temperature_celsius_raw_value",
+          # inventory
+          "node_uname_info", "node_os_info", "node_dmi_info", "node_network_speed_bytes", "node_nvme_info",
+          "smartmon_device_info",
+          # disk health (textfile collectors: nvme_metrics, smartmon)
+          "nvme_percentage_used_ratio", "nvme_available_spare_ratio", "nvme_media_errors_total",
+          "nvme_critical_warning_total", "nvme_power_on_hours_total", "nvme_data_units_written_total",
+          "smartmon_device_smart_healthy", "smartmon_power_on_hours_raw_value",
+          "smartmon_reallocated_sector_ct_raw_value", "smartmon_percentage_used_raw_value",
+          "smartmon_media_errors_raw_value",
+          # client configuration (scripts/collect_config.py)
+          "staking_config_info", "staking_container_info")
 CPU_CHIPS = {"coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal"}
 DISK_CHIPS = {"nvme", "drivetemp"}
 CPU_ZONES = {"x86_pkg_temp", "cpu-thermal", "soc-thermal"}
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat"}
 DISK_RE = re.compile(r"^(nvme\d+n\d+|sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|md\d+)$")
+
+
+def _unescape(value):
+    return value.replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
 
 
 def parse_metrics(text):
@@ -34,7 +49,7 @@ def parse_metrics(text):
             value = float(m.group(3))
         except ValueError:
             continue
-        labels = dict(LABEL_RE.findall(m.group(2) or ""))
+        labels = {k: _unescape(v) for k, v in LABEL_RE.findall(m.group(2) or "")}
         out.setdefault(m.group(1), []).append((labels, value))
     return out
 
@@ -86,6 +101,8 @@ def snapshot(metrics, prev, now):
     s["clock_offset"] = _one(metrics, "node_timex_offset_seconds")
     s["boot_time"] = _one(metrics, "node_boot_time_seconds")
     s["cpu_temp"], s["disk_temps"] = temperatures(metrics)
+    s["inventory"] = inventory(metrics, s)
+    s["drives"] = disk_health(metrics)
     s["disk_temp"] = max(s["disk_temps"].values()) if s["disk_temps"] else None
 
     sizes = {(lbl.get("device"), lbl.get("mountpoint")): v for lbl, v in metrics.get("node_filesystem_size_bytes", [])
@@ -100,6 +117,98 @@ def snapshot(metrics, prev, now):
                       "used_pct": 100.0 * (sizes[key] - avail) / sizes[key]})
     s["disks"] = sorted(disks, key=lambda d: d["mount"])
     return s, counters
+
+
+SECRET_LABEL_RE = re.compile(r"serial|uuid", re.I)
+
+
+def _disk_name(value):
+    return (value or "?").replace("/dev/", "")
+
+
+def inventory(metrics, sample=None):
+    """Flat {item: value} description of the machine and of the clients' configuration,
+    compared from one check to the next to journal what changed."""
+    inv = {}
+    for lbl, _ in metrics.get("node_os_info", [])[:1]:
+        inv["os"] = lbl.get("pretty_name") or lbl.get("name")
+    for lbl, _ in metrics.get("node_uname_info", [])[:1]:
+        inv["kernel"] = lbl.get("release")
+        inv["architecture"] = lbl.get("machine")
+    for lbl, _ in metrics.get("node_dmi_info", [])[:1]:
+        hw = " ".join(x for x in (lbl.get("system_vendor"), lbl.get("product_name")) if x)
+        if hw:
+            inv["hardware"] = hw
+        board = " ".join(x for x in (lbl.get("board_vendor"), lbl.get("board_name")) if x)
+        if board:
+            inv["board"] = board
+        bios = " ".join(x for x in (lbl.get("bios_version"), f"({lbl['bios_date']})" if lbl.get("bios_date")
+                                    else "") if x)
+        if bios:
+            inv["bios"] = bios
+    if sample:
+        if sample.get("ncpu"):
+            inv["cpus"] = str(sample["ncpu"])
+        for d in sample.get("disks", []):
+            inv[f"filesystem {d['mount']}"] = f"{d['size'] / 1e9:.0f} GB"
+    mem = metrics.get("node_memory_MemTotal_bytes")
+    if mem:
+        inv["memory"] = f"{mem[0][1] / 2**30:.0f} GiB"
+    for lbl, v in metrics.get("node_network_speed_bytes", []):
+        dev = lbl.get("device", "")
+        if v > 0 and not dev.startswith(("veth", "docker", "br-", "lo")):
+            inv[f"network {dev}"] = f"{v * 8 / 1e6:.0f} Mbit/s"
+    for lbl, _ in metrics.get("node_nvme_info", []):
+        inv[f"drive {_disk_name(lbl.get('device'))}"] = " ".join(
+            x for x in (lbl.get("model"), f"firmware {lbl['firmware_revision']}"
+                        if lbl.get("firmware_revision") else "") if x)
+    for lbl, _ in metrics.get("smartmon_device_info", []):
+        name = f"drive {_disk_name(lbl.get('disk'))}"
+        model = lbl.get("device_model") or lbl.get("model_name") or lbl.get("model_family")
+        if model and name not in inv:
+            fw = lbl.get("firmware_version")
+            inv[name] = model + (f" firmware {fw}" if fw else "")
+    for lbl, _ in metrics.get("staking_config_info", []):
+        inv[f"config {lbl.get('source')}:{lbl.get('key')}"] = lbl.get("value", "")
+    for lbl, _ in metrics.get("staking_container_info", []):
+        inv[f"container {lbl.get('name')}"] = lbl.get("image", "")
+    return {k: v for k, v in inv.items() if v and not SECRET_LABEL_RE.search(k)}
+
+
+def disk_health(metrics):
+    """{disk: {...}} from the nvme_metrics and smartmon textfile collectors."""
+    drives = {}
+
+    def put(metric, field, label, scale=1.0, conv=float):
+        for lbl, v in metrics.get(metric, []):
+            d = drives.setdefault(_disk_name(lbl.get(label)), {})
+            d[field] = conv(v * scale)
+
+    put("nvme_percentage_used_ratio", "wear_pct", "device", 100)
+    put("nvme_available_spare_ratio", "spare_pct", "device", 100)
+    put("nvme_media_errors_total", "media_errors", "device", conv=int)
+    put("nvme_critical_warning_total", "critical_warning", "device", conv=int)
+    put("nvme_power_on_hours_total", "power_on_hours", "device", conv=int)
+    put("nvme_data_units_written_total", "written_tb", "device", 512000 / 1e12)
+    for lbl, v in metrics.get("smartmon_device_smart_healthy", []):
+        drives.setdefault(_disk_name(lbl.get("disk")), {})["healthy"] = bool(v)
+    for metric, field in (("smartmon_power_on_hours_raw_value", "power_on_hours"),
+                          ("smartmon_media_errors_raw_value", "media_errors"),
+                          ("smartmon_reallocated_sector_ct_raw_value", "reallocated"),
+                          ("smartmon_percentage_used_raw_value", "wear_pct")):
+        for lbl, v in metrics.get(metric, []):
+            d = drives.setdefault(_disk_name(lbl.get("disk")), {})
+            d.setdefault(field, int(v) if field != "wear_pct" else float(v))
+    names = {}
+    for lbl, _ in metrics.get("node_nvme_info", []):
+        names[_disk_name(lbl.get("device"))] = lbl.get("model")
+    for lbl, _ in metrics.get("smartmon_device_info", []):
+        names.setdefault(_disk_name(lbl.get("disk")), lbl.get("device_model") or lbl.get("model_name"))
+    for disk, d in drives.items():
+        model = names.get(disk) or names.get(re.sub(r"n\d+$", "", disk))
+        if model:
+            d["model"] = model
+    return drives
 
 
 def temperatures(metrics):
@@ -152,6 +261,16 @@ def problems(s, th):
     for disk, t in sorted((s.get("disk_temps") or {}).items()):
         if t >= th.disk_temp_max_c:
             out.append(("warning", f"disk_temp:{disk}", f"disk {disk} temperature {t:.0f}°C"))
+    for disk, d in sorted((s.get("drives") or {}).items()):
+        if d.get("healthy") is False:
+            out.append(("critical", f"smart:{disk}", f"disk {disk} SMART health check FAILED"))
+        if d.get("critical_warning"):
+            out.append(("warning", f"nvme_warning:{disk}", f"disk {disk} reports an NVMe critical warning "
+                                                            f"({d['critical_warning']})"))
+        if d.get("wear_pct") is not None and d["wear_pct"] >= th.disk_wear_warning_pct:
+            out.append(("warning", f"wear:{disk}", f"disk {disk} worn out at {d['wear_pct']:.0f}%"))
+        if d.get("spare_pct") is not None and d["spare_pct"] < 10:
+            out.append(("warning", f"spare:{disk}", f"disk {disk} spare blocks down to {d['spare_pct']:.0f}%"))
     if s.get("time_synced") is False:
         out.append(("warning", "clock", "system clock not synchronised (NTP)"))
     elif s.get("clock_offset") is not None and abs(s["clock_offset"]) >= th.clock_max_offset_ms / 1000:

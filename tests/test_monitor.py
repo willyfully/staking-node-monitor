@@ -367,6 +367,102 @@ keys_dir = /tmp
         ec = {"reachable": True, "lag": None, "block_number": 1, "peers": 3, "problems": []}
         self.assertIn("n/a (syncing)", describe_ec(ec))
 
+    def test_inventory_journal_and_drives(self):
+        now = int(time.time())
+        self.mon.check_hosts(now)
+        self.mon.check_hosts(now + 60)
+        h = self.mon.host_last["ecc"]
+        inv = h["inventory"]
+        self.assertEqual(inv["kernel"], "6.1.0-27-amd64")
+        self.assertEqual(inv["hardware"], "ASUS NUC 13")
+        self.assertEqual(inv["network enp1s0"], "1000 Mbit/s")
+        self.assertNotIn("network veth12", inv)
+        self.assertEqual(inv["drive nvme0"], "Samsung SSD 990 PRO 2TB firmware 4B2QJXD7")
+        self.assertFalse(any("XYZ" in v or "S7XX" in v for v in inv.values()))
+        nvme = h["drives"]["nvme0"]
+        self.assertAlmostEqual(nvme["wear_pct"], 7.0)
+        self.assertEqual(nvme["power_on_hours"], 12345)
+        self.assertAlmostEqual(nvme["written_tb"], 179.2)
+        self.assertEqual(nvme["model"], "Samsung SSD 990 PRO 2TB")
+        self.assertTrue(h["drives"]["sda"]["healthy"])
+        cats = [r["category"] for r in self.mon.store.journal(0)]
+        self.assertIn("inventory", cats)
+        self.assertEqual(self.rec.msgs, [])
+        # kernel upgrade, client switched, a media error: journal + messages
+        self.primary.kernel = "6.1.0-28-amd64"
+        self.primary.config_client = "geth"
+        self.primary.nvme_media_errors = 2
+        self.mon.check_hosts(now + 120)
+        texts = [r["text"] for r in self.mon.store.journal(0)]
+        self.assertIn("kernel: 6.1.0-27-amd64 → 6.1.0-28-amd64", texts)
+        self.assertIn("config rocketpool:root.executionClient: nethermind → geth", texts)
+        self.assertIn("disk nvme0: media errors 0 → 2", texts)
+        titles = [m[1] for m in self.rec.msgs]
+        self.assertIn("host ecc: 2 configuration change(s)", titles)
+        self.assertIn("host ecc: disk nvme0: media errors 0 → 2", titles)
+        # worn-out drive alert after the usual 5 checks
+        self.rec.clear()
+        self.primary.nvme_wear = 0.85
+        for i in range(5):
+            self.mon.check_hosts(now + 180 + 60 * i)
+        self.assertTrue(any("worn out at 85%" in m[1] for m in self.rec.msgs), [m[1] for m in self.rec.msgs])
+        # report shows inventory, drive health and journal
+        self.mon.store.add_journal(now + 500, "note", "cleaned the fan", host="ecc", source="manual")
+        text, html = build_report(self.mon.store, self.cfg, now=now + 600)
+        self.assertIn("Debian GNU/Linux 12 (bookworm) · kernel 6.1.0-28-amd64", text)
+        self.assertIn("Drive nvme0 (Samsung SSD 990 PRO 2TB): wear 7%", text)
+        self.assertIn("[NOTE] ecc: cleaned the fan", text)
+        self.assertIn("Journal (last 7 days)", html)
+
+    def test_versions_rollup_and_prune(self):
+        from node_monitor.rollup import rollup
+        now = int(time.time())
+        self.mon.check_clients(now)
+        rows = self.mon.store.journal(0)
+        self.assertTrue(any(r["category"] == "version" for r in rows))
+        # version change
+        self.mon.store.set("version:ecc:cc", "FakeBeacon/v0.9")
+        self.mon.check_clients(now + 60)
+        self.assertIn("consensus client FakeBeacon/v0.9 → FakeBeacon/v1.0",
+                      [r["text"] for r in self.mon.store.journal(0)])
+        self.assertIn("ecc (primary) consensus client updated", [m[1] for m in self.rec.msgs])
+        # rollup of old samples, then pruning keeps aggregates and events
+        store = self.mon.store
+        old = now - 100 * 86400
+        old -= old % 3600
+        for i in range(60):
+            store.x("INSERT INTO client_samples VALUES (?,?,?,?,?,?,?,?,?)",
+                    (old + 60 * i, "ecc", "cc", 1 if i else 0, 1, i % 3, 70 + i % 5, "v", ""))
+            store.x("INSERT INTO host_samples(ts, host, reachable, cpu_pct, mem_pct) VALUES (?,?,?,?,?)",
+                    (old + 60 * i, "ecc", 1, 10 + i % 10, 50))
+        store.set("rollup_hour", old)
+        done = rollup(store, old + 7200)
+        self.assertEqual(done, 1)
+        agg = store.q("SELECT * FROM client_hourly WHERE hour=?", (old,))[0]
+        self.assertEqual((agg["n"], agg["ok_n"], agg["lag_max"], agg["peers_min"]), (60, 59, 2, 70))
+        host = store.q("SELECT * FROM host_hourly WHERE hour=?", (old,))[0]
+        self.assertEqual(host["n"], 60)
+        store.add_journal(old, "note", "old note", source="manual")
+        store.set("rollup_hour", now)
+        store.prune(90)
+        self.assertEqual(store.q("SELECT COUNT(*) n FROM client_samples WHERE ts<?", (now - 90 * 86400,))[0]["n"], 0)
+        self.assertEqual(store.q("SELECT COUNT(*) n FROM client_hourly")[0]["n"], 1)
+        self.assertEqual(len(store.journal(0, old + 1)), 1)
+
+    def test_note_cli(self):
+        import contextlib
+        import io
+        from node_monitor.main import main
+        db = os.path.join(self.tmp, "m.db")
+        ini = os.path.join(self.tmp, "n.ini")
+        with open(ini, "w") as f:
+            f.write(f"[general]\ndatabase = {db}\n[client:a]\nbeacon_url = http://x\nexecution_url = http://y\n")
+        main(["-c", ini, "--note", "Cleaned fan and heatsink", "--host", "jb", "--at", "2026-12-14 10:30"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["-c", ini, "--journal", "100000"])
+        self.assertIn("2026-12-14 10:30 [note] jb: Cleaned fan and heatsink", out.getvalue())
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

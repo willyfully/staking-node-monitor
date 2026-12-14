@@ -136,6 +136,11 @@ def main():
         sys.stdout.write(text)
         return 0
     folder = os.path.dirname(args.out)
+    if not os.path.isdir(folder):
+        print(f"error: {folder} does not exist. Install node_exporter's Debian/Ubuntu package "
+              "(prometheus-node-exporter), which creates and reads this folder, or give the folder your "
+              "node_exporter reads with --out.", file=sys.stderr)
+        return 1
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".staking_config.")
     with os.fdopen(fd, "w") as f:
         f.write(text)

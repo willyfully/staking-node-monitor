@@ -332,16 +332,18 @@ def _group_rows(g):
          [f"{s[w]['proposed']} / {s[w]['missed_proposals']}" for w, _ in WINDOWS], ""),
         ("Block rewards ETH", [_num(s[w].get("block_rewards_eth"), "{:.5f}") for w, _ in WINDOWS], ""),
         ("Missed rewards ETH (attest.)", [_num(s[w].get("missed_att_eth"), "{:.5f}") for w, _ in WINDOWS],
-         _trend(_per_day(s["24h"].get("missed_att_eth"), 1), _per_day(s["7d"].get("missed_att_eth"), 7),
+         _trend(_per_epoch(s["24h"], "missed_att_eth"), _per_epoch(s["7d"], "missed_att_eth"),
                 higher_is_better=False, relative=True)),
         ("Missed rewards ETH (blocks est.)", [_num(s[w].get("missed_blocks_eth"), "{:.5f}") for w, _ in WINDOWS],
          ""),
     ]
 
 
-def _per_day(value, days):
-    # per-day amounts so the 24h value compares with the 7-day one; scaled to make 10% meaningful
-    return None if value is None else value / days * 1e5
+def _per_epoch(stats, key):
+    """Amount per epoch actually recorded, so 24h compares with 7d even with less than 7 days of
+    history; in gwei so that the 'at least 1 unit' rule of _trend is meaningful."""
+    value, epochs = stats.get(key), stats.get("epochs")
+    return None if value is None or not epochs else value / epochs * 1e9
 
 
 def _pair(a, b, fmt_a="{:.0f}"):

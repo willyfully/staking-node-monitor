@@ -55,6 +55,8 @@ for t in smartmon nvme; do
     if [ $container = 1 ]; then
       [ "$state" = active ] && warn "$unit active in a container: disable it (sudo systemctl disable --now $unit)" \
         || ok "$unit off (container)"
+    elif [ "$t" = smartmon ] && ! ls /dev/sd* /dev/hd* >/dev/null 2>&1; then
+      ok "$unit not needed (no SATA/IDE drive; NVMe drives are covered by the nvme collector)"
     else
       [ "$state" = active ] && ok "$unit active" || warn "$unit inactive: sudo systemctl enable --now $unit"
     fi

@@ -263,6 +263,16 @@ python3 -m unittest -v
 
 Tests run against a small fake beacon node / execution client (`tests/fake_node.py`).
 
+## Checking a machine
+
+```bash
+sudo bash /opt/staking-node-monitor/scripts/check_setup.sh
+```
+
+Read-only: shows, for the machine it runs on, the exporters and their ports, the drive
+health collectors (and whether they belong there: not in a container), the configuration
+collector and its last run, the monitor service, any leftover v1 monitor, and firewall rules.
+
 ## Updating
 
 ```bash

@@ -14,7 +14,7 @@ metrics() { curl -s --max-time 5 "http://localhost:$1/metrics" 2>/dev/null; }
 [ "$(id -u)" -eq 0 ] || echo "(run with sudo for complete results)"
 
 echo "== Machine"
-virt=$(systemd-detect-virt 2>/dev/null || echo none)
+virt=$(systemd-detect-virt 2>/dev/null); virt=${virt:-none}
 . /etc/os-release 2>/dev/null
 info "$(hostname) · ${PRETTY_NAME:-unknown OS} · kernel $(uname -r) · virtualisation: $virt"
 case "$virt" in

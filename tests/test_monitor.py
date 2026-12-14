@@ -149,6 +149,7 @@ class MonitorTest(unittest.TestCase):
         self.mon.check_epochs(at_epoch(base + 2))
         self.assertEqual(self.rec.levels(), ["resolved"], [m[1] for m in self.rec.msgs])
         self.assertIn("missed attestation(s) by 3/3 validator(s)", self.rec.msgs[0][2])
+        self.assertIn("Attestation rewards missed (penalties included):", self.rec.msgs[0][2])
         base = base + 2
         # processing the same epoch twice does nothing
         self.rec.clear()
@@ -173,6 +174,9 @@ class MonitorTest(unittest.TestCase):
         self.assertIn("rp1: 2 active", text)
         self.assertIn("<table", html)
         self.assertIn("ALERT THRESHOLDS", text)
+        self.assertIn("Missed rewards ETH (attest.)", text)
+        self.assertIn("Missed rewards ETH (blocks est.)", text)
+        self.assertIn("Missed rewards, all groups: 24h", text)
         self.assertIn("Disk space: warning at 85%, critical at 95%", text)
         self.assertIn("Offline after 2 missed attestations in a row", text)
         self.assertIn("<h3>Alert thresholds</h3>", html)

@@ -436,8 +436,12 @@ class Monitor:
         epochs_hit = sum(1 for _, _, m in rows if m)
         active = max((a or 0 for _, a, _ in rows), default=0)
         ordered = sorted(counts, key=lambda i: (-counts[i], i))
+        lost = self.store.q("SELECT SUM(ideal_gwei - actual_gwei) l FROM epochs WHERE grp=? AND epoch>=? "
+                            "AND epoch<=? AND ideal_gwei IS NOT NULL", (grp, first_epoch, last_epoch))[0]["l"]
         text = (f"Epochs {first_epoch}–{last_epoch}: {total} missed attestation(s) by "
                 f"{len(counts)}/{active} validator(s), in {epochs_hit}/{len(rows)} epoch(s).")
+        if lost is not None:
+            text += f"\nAttestation rewards missed (penalties included): {max(0, lost) / 1e9:.5f} ETH."
         if ordered:
             text += "\nMissed attestations per validator:\n" + self.validator_list(ordered, counts)
         return text, total

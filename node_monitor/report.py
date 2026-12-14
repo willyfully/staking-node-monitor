@@ -62,7 +62,22 @@ def group_stats(store, grp, start, end):
     st["block_rewards_eth"] = sum((p["r"] or 0) for p in props if p["status"] == "proposed") / 1e9
     st["proposed"] = sum(p["c"] for p in props if p["status"] == "proposed")
     st["missed_proposals"] = sum(p["c"] for p in props if p["status"] == "missed")
+    # Rewards missed: attestation rewards not earned (ideal - actual, penalties included) and an
+    # estimate for missed blocks (average reward of the blocks proposed in the last 90 days).
+    if r["ide"]:
+        st["missed_att_eth"] = max(0, r["ide"] - r["act"]) / 1e9
+    st["missed_blocks_eth"] = st["missed_proposals"] * average_block_reward(store, end)
     return st
+
+
+DEFAULT_BLOCK_REWARD_ETH = 0.04  # used until a block of yours has been proposed
+
+
+def average_block_reward(store, end):
+    row = store.q("SELECT AVG(COALESCE(cl_gwei, 0) + COALESCE(el_gwei, 0)) a, COUNT(*) n FROM proposals "
+                  "WHERE status='proposed' AND cl_gwei IS NOT NULL AND ts>=? AND ts<=?",
+                  (end - 90 * 86400, end))[0]
+    return row["a"] / 1e9 if row["n"] else DEFAULT_BLOCK_REWARD_ETH
 
 
 def host_stats(store, host, start, end):
@@ -197,6 +212,7 @@ def build_report(store, cfg, now=None):
         hosts_table.append({"name": h.name, "stats": stats, "disks": disk_forecast(store, h.name, now),
                             "inventory": line, "drives": drive_health(store, h.name, now)})
 
+    missed_total = {w: 0.0 for w, _ in WINDOWS}
     groups_table = []
     for g in cfg.groups:
         vals = store.validators(g.name)
@@ -207,6 +223,8 @@ def build_report(store, cfg, now=None):
         slashed = sum(1 for v in vals if v["status"] in SLASHED)
         stats = {w: group_stats(store, g.name, now - s, now) for w, s in WINDOWS}
         groups_table.append({"name": g.name, "counts": counts, "slashed": slashed, "stats": stats})
+        for w, _ in WINDOWS:
+            missed_total[w] += (stats[w].get("missed_att_eth") or 0) + (stats[w].get("missed_blocks_eth") or 0)
 
     day_ago = now - 86400
     incidents = store.q("SELECT * FROM incidents WHERE opened>=? OR closed IS NULL OR closed>=? "
@@ -225,7 +243,7 @@ def build_report(store, cfg, now=None):
     else:
         headline = "All good: no open incidents"
     journal = [dict(r) for r in store.journal(now - 7 * 86400, now)]
-    data = {"journal": journal, "headline": headline, "now": now, "clients": clients_table, "hosts": hosts_table, "groups": groups_table,
+    data = {"journal": journal, "headline": headline, "now": now, "clients": clients_table, "hosts": hosts_table, "missed_total": missed_total, "groups": groups_table,
             "incidents": [dict(i) for i in incidents],
             "coverage": coverage, "explorer": cfg.explorer_url,
             "thresholds": threshold_lines(cfg)}
@@ -279,7 +297,8 @@ CLIENT_LEGEND = [
 ]
 VALIDATOR_LEGEND = [
     "Attestation rate: share of attestations included in time. Effectiveness: rewards earned",
-    "compared with the maximum possible. Rewards are in ETH.",
+    "compared with the maximum possible. Rewards are in ETH. Missed rewards: attestation rewards",
+    "not earned (including penalties), and missed blocks valued at your average block reward.",
 ]
 
 
@@ -312,7 +331,17 @@ def _group_rows(g):
         ("Blocks (proposed / missed)",
          [f"{s[w]['proposed']} / {s[w]['missed_proposals']}" for w, _ in WINDOWS], ""),
         ("Block rewards ETH", [_num(s[w].get("block_rewards_eth"), "{:.5f}") for w, _ in WINDOWS], ""),
+        ("Missed rewards ETH (attest.)", [_num(s[w].get("missed_att_eth"), "{:.5f}") for w, _ in WINDOWS],
+         _trend(_per_day(s["24h"].get("missed_att_eth"), 1), _per_day(s["7d"].get("missed_att_eth"), 7),
+                higher_is_better=False, relative=True)),
+        ("Missed rewards ETH (blocks est.)", [_num(s[w].get("missed_blocks_eth"), "{:.5f}") for w, _ in WINDOWS],
+         ""),
     ]
+
+
+def _per_day(value, days):
+    # per-day amounts so the 24h value compares with the 7-day one; scaled to make 10% meaningful
+    return None if value is None else value / days * 1e5
 
 
 def _pair(a, b, fmt_a="{:.0f}"):
@@ -382,6 +411,11 @@ def _incident_line(i, now):
     return f"{_ts(i['opened'])} [{i['severity']}] {i['title']} ({state})"
 
 
+def _missed_total_line(totals):
+    return ("Missed rewards, all groups: " +
+            " · ".join(f"{w} {totals[w]:.5f}" for w, _ in WINDOWS) + " ETH")
+
+
 def _journal_line(j):
     who = f" {j['host']}:" if j["host"] else ""
     note = "NOTE" if j["source"] == "manual" else j["category"]
@@ -416,6 +450,8 @@ def render_text(d):
                 out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
             out.append("")
     out += ["VALIDATORS", "=" * len(header)] + VALIDATOR_LEGEND + [""]
+    if d["groups"]:
+        out += [_missed_total_line(d["missed_total"]), ""]
     for g in d["groups"]:
         out.append(f"{g['name']}: {_counts(g)}")
         out.append(header)
@@ -483,6 +519,8 @@ def render_html(d):
                 parts.append("<ul style='margin:4px 0'>" + "".join(f"<li>{e(x)}</li>" for x in lines) + "</ul>")
             parts.append(_table_html(_host_rows(h)))
     parts.append("<h3>Validators</h3>" + _legend_html(VALIDATOR_LEGEND))
+    if d["groups"]:
+        parts.append(f"<p><b>{e(_missed_total_line(d['missed_total']))}</b></p>")
     for g in d["groups"]:
         parts.append(f"<b>{e(g['name'])}</b>: {e(_counts(g))}")
         parts.append(_table_html(_group_rows(g)))

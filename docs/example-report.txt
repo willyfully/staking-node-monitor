@@ -103,7 +103,10 @@ host node-b
 VALIDATORS
 ==========================================================================
 Attestation rate: share of attestations included in time. Effectiveness: rewards earned
-compared with the maximum possible. Rewards are in ETH.
+compared with the maximum possible. Rewards are in ETH. Missed rewards: attestation rewards
+not earned (including penalties), and missed blocks valued at your average block reward.
+
+Missed rewards, all groups: 24h 0.00505 · 7d 0.03291 · 30d 0.22551 ETH
 
 rocketpool-1: 24 active, 4 exited
                                           24h         7d        30d  trend
@@ -113,6 +116,8 @@ rocketpool-1: 24 active, 4 exited
   Attestation rewards ETH             0.04693    0.32997    1.41429  
   Blocks (proposed / missed)            1 / 0      2 / 0      5 / 1  
   Block rewards ETH                   0.08937    0.15591    0.41250  
+  Missed rewards ETH (attest.)        0.00226    0.01568    0.06779  =
+  Missed rewards ETH (blocks est.)    0.00000    0.00000    0.08363  
 
 rocketpool-2: 18 active, 6 exited
                                           24h         7d        30d  trend
@@ -122,6 +127,8 @@ rocketpool-2: 18 active, 6 exited
   Attestation rewards ETH             0.03471    0.24610    1.05439  
   Blocks (proposed / missed)            0 / 0      1 / 0      4 / 0  
   Block rewards ETH                   0.00000    0.13329    0.36635  
+  Missed rewards ETH (attest.)        0.00218    0.01314    0.05717  ▼
+  Missed rewards ETH (blocks est.)    0.00000    0.00000    0.00000  
 
 hyperdrive: 6 active, 2 exited
                                           24h         7d        30d  trend
@@ -131,6 +138,8 @@ hyperdrive: 6 active, 2 exited
   Attestation rewards ETH             0.01168    0.08231    0.35361  
   Blocks (proposed / missed)            0 / 0      0 / 0      1 / 0  
   Block rewards ETH                   0.00000    0.00000    0.05748  
+  Missed rewards ETH (attest.)        0.00061    0.00410    0.01691  =
+  Missed rewards ETH (blocks est.)    0.00000    0.00000    0.00000  
 
 LAST 24H
 ==========================================================================

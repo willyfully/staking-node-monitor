@@ -123,7 +123,8 @@ SECRET_LABEL_RE = re.compile(r"serial|uuid", re.I)
 
 
 def _disk_name(value):
-    return (value or "?").replace("/dev/", "")
+    """'/dev/nvme0', 'nvme0n1' and 'nvme0' are the same drive: name it 'nvme0'."""
+    return re.sub(r"^(nvme\d+)n\d+$", r"\1", (value or "?").replace("/dev/", ""))
 
 
 def inventory(metrics, sample=None):
@@ -211,6 +212,16 @@ def disk_health(metrics):
     return drives
 
 
+HOST_HARDWARE = ("hardware", "board", "bios", "drive ", "network ")
+
+
+def strip_host_hardware(s):
+    """In a container, sensors, drives and hardware details belong to the host machine:
+    drop them so they are monitored (and alerted on) once, on the host."""
+    s["cpu_temp"], s["disk_temps"], s["disk_temp"], s["drives"] = None, {}, None, {}
+    s["inventory"] = {k: v for k, v in (s.get("inventory") or {}).items() if not k.startswith(HOST_HARDWARE)}
+
+
 def temperatures(metrics):
     """CPU temperature (hottest CPU sensor) and {disk: temperature} from hwmon,
     thermal zones and the smartmon textfile collector."""
@@ -219,18 +230,20 @@ def temperatures(metrics):
     for lbl, v in metrics.get("node_hwmon_temp_celsius", []):
         chip = lbl.get("chip", "")
         kind = names.get(chip) or chip.split("_")[0]
+        if kind not in CPU_CHIPS and chip.endswith("00:18_3"):
+            kind = "k10temp"  # AMD CPU sensor, at PCI 00:18.3 when chip names are not exported
         if not 0 < v < 150:  # unplugged or bogus sensors
             continue
         if kind in CPU_CHIPS:
             cpu.append(v)
         elif kind in DISK_CHIPS:
-            disk = re.sub(r"^(nvme_|platform_)", "", chip)
+            disk = _disk_name(re.sub(r"^(nvme_|platform_)", "", chip))
             disks[disk] = max(v, disks.get(disk, 0))
     if not cpu:
         cpu = [v for lbl, v in metrics.get("node_thermal_zone_temp", [])
                if lbl.get("type") in CPU_ZONES and 0 < v < 150]
     for lbl, v in metrics.get("smartmon_temperature_celsius_raw_value", []):
-        disk = lbl.get("disk", "?").replace("/dev/", "")
+        disk = _disk_name(lbl.get("disk"))
         if 0 < v < 150:
             disks.setdefault(disk, v)
     return (max(cpu) if cpu else None), disks

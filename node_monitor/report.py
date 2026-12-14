@@ -191,8 +191,11 @@ def build_report(store, cfg, now=None):
     for h in cfg.hosts:
         stats = {w: host_stats(store, h.name, now - s, now) for w, s in WINDOWS}
         inv = store.get(f"inventory:{h.name}") or {}
+        line = inventory_line(inv)
+        if h.container_of:
+            line = f"container on {h.container_of}" + (f" · {line}" if line else "")
         hosts_table.append({"name": h.name, "stats": stats, "disks": disk_forecast(store, h.name, now),
-                            "inventory": inventory_line(inv), "drives": drive_health(store, h.name, now)})
+                            "inventory": line, "drives": drive_health(store, h.name, now)})
 
     groups_table = []
     for g in cfg.groups:
@@ -325,6 +328,7 @@ HOST_LEGEND = [
 
 def _host_rows(h):
     s = {w: h["stats"][w] for w, _ in WINDOWS}
+    container = h["inventory"].startswith("container on ")
 
     def pair(first, second):
         return [_pair(s[w].get(first), s[w].get(second)) for w, _ in WINDOWS]
@@ -338,8 +342,10 @@ def _host_rows(h):
          trend("p95_disk_util_pct")),
         ("Memory used % (p95 / max)", pair("p95_mem_pct", "max_mem_pct"), trend("p95_mem_pct")),
         ("Swap used % (p95 / max)", pair("p95_swap_pct", "max_swap_pct"), trend("p95_swap_pct")),
+    ] + ([] if container else [
         ("CPU temp °C (p95 / max)", pair("p95_cpu_temp", "max_cpu_temp"), trend("p95_cpu_temp")),
         ("Disk temp °C (p95 / max)", pair("p95_disk_temp", "max_disk_temp"), trend("p95_disk_temp")),
+    ]) + [
         ("Clock offset ms (max)", [_num(s[w].get("max_offset_ms")) for w, _ in WINDOWS], ""),
         ("Exporter reachable %", [_num(s[w].get("reachable"), "{:.2f}") for w, _ in WINDOWS], ""),
         ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),

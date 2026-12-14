@@ -463,6 +463,39 @@ keys_dir = /tmp
             main(["-c", ini, "--journal", "100000"])
         self.assertIn("2026-12-14 10:30 [note] jb: Cleaned fan and heatsink", out.getvalue())
 
+    def test_proxmox_host_and_container(self):
+        from node_monitor.hosts import disk_health, parse_metrics, strip_host_hardware, temperatures
+        text = """node_hwmon_temp_celsius{chip="0000:00:08_1_0000:0c:00_0",sensor="temp1"} 50
+node_hwmon_temp_celsius{chip="nvme_nvme0",sensor="temp1"} 51.85
+node_hwmon_temp_celsius{chip="pci0000:00_0000:00:18_3",sensor="temp1"} 61.375
+node_hwmon_temp_celsius{chip="pci0000:00_0000:00:18_3",sensor="temp3"} 60.875
+nvme_percentage_used_ratio{device="nvme0n1"} 0.07
+smartmon_device_smart_healthy{disk="/dev/nvme0",type="nvme"} 1
+"""
+        m = parse_metrics(text)
+        cpu, disks = temperatures(m)
+        self.assertEqual(cpu, 61.375)                  # AMD k10temp found without chip names
+        self.assertEqual(disks, {"nvme0": 51.85})
+        drives = disk_health(m)
+        self.assertEqual(list(drives), ["nvme0"])      # nvme0n1 and /dev/nvme0 merged
+        self.assertAlmostEqual(drives["nvme0"]["wear_pct"], 7.0)
+        self.assertTrue(drives["nvme0"]["healthy"])
+        s = {"cpu_temp": cpu, "disk_temps": disks, "disk_temp": 51.85, "drives": drives,
+             "inventory": {"kernel": "6.8", "hardware": "X", "drive nvme0": "Y", "config a:b": "c"}}
+        strip_host_hardware(s)
+        self.assertEqual((s["cpu_temp"], s["disk_temps"], s["drives"]), (None, {}, {}))
+        self.assertEqual(s["inventory"], {"kernel": "6.8", "config a:b": "c"})
+        # a container host: no temperature alert, no temperature rows in the report
+        self.cfg.hosts[0].container_of = "proxmox-000"
+        self.primary.nvme_temp = 80.0
+        now = int(time.time())
+        for i in range(6):
+            self.mon.check_hosts(now + 60 * i)
+        self.assertFalse(any("temperature" in m[1] for m in self.rec.msgs))
+        text, _ = build_report(self.mon.store, self.cfg, now=now + 400)
+        self.assertIn("container on proxmox-000", text)
+        self.assertNotIn("CPU temp", text.split("MACHINES")[1].split("VALIDATORS")[0])
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

@@ -185,6 +185,8 @@ class Monitor:
                 metrics = hostmon.fetch(h.node_exporter_url, self.cfg.request_timeout)
                 s, counters = hostmon.snapshot(metrics, self.host_prev.get(h.name), now)
                 self.host_prev[h.name] = counters
+                if h.container_of:
+                    hostmon.strip_host_hardware(s)
             except hostmon.ApiError as e:
                 s = {"reachable": False, "error": f"node_exporter unreachable: {e}", "disks": []}
                 self.host_prev.pop(h.name, None)

@@ -28,6 +28,7 @@ class ValidatorGroup:
 class Host:
     name: str
     node_exporter_url: str
+    container_of: str = ""  # LXC container: temperatures and drives are the host's, not monitored here
 
 
 @dataclass
@@ -185,7 +186,8 @@ def load_config(path):
             ))
         elif section.startswith("host:"):
             cfg.hosts.append(Host(name=section.split(":", 1)[1].strip(),
-                                  node_exporter_url=parser[section].get("node_exporter_url", "").strip()))
+                                  node_exporter_url=parser[section].get("node_exporter_url", "").strip(),
+                                  container_of=parser[section].get("container_of", "").strip()))
         elif section.startswith("validators:"):
             s = parser[section]
             cfg.groups.append(ValidatorGroup(

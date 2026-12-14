@@ -149,8 +149,12 @@ Notes:
 
 - If Rocket Pool or Hyperdrive metrics are enabled, a node_exporter may already be running
   in Docker: check its port in the service configuration and use that one instead.
-- In LXC containers node_exporter only sees part of the host's resources: install it on the
-  hypervisor (e.g. Proxmox) as well and monitor that too.
+- **LXC containers** (e.g. on Proxmox) cannot read the physical drives, and report the host's
+  temperature sensors. Install node_exporter and the drive health collectors on the
+  hypervisor too, add it as a `[host:...]`, and mark each container with
+  `container_of = <host name>`: its temperatures and drive health are then left to the host
+  (reported and alerted once), while its CPU, memory, filesystems and configuration are still
+  monitored.
 - Then add one `[host:NAME]` section per machine in `config.ini`.
 
 **Temperatures.** CPU (Intel `coretemp`, AMD `k10temp`) and NVMe SSD temperatures are

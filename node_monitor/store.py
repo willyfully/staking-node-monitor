@@ -237,7 +237,6 @@ class Store:
         self.x("INSERT OR REPLACE INTO proposals(slot, ts, grp, validator_index, status, cl_gwei, el_gwei, "
                "el_source) VALUES (?,?,?,?,?,?,?,?)", (slot, ts, grp, idx, status, cl_gwei, el_gwei, el_source))
 
-    # --- maintenance ---
     # --- journal ---
     def add_journal(self, ts, category, text, host=None, source="auto"):
         self.x("INSERT INTO journal(ts, host, category, text, source) VALUES (?,?,?,?,?)",
@@ -253,6 +252,27 @@ class Store:
                (ts, host, disk, h.get("model"), h.get("wear_pct"), h.get("spare_pct"), h.get("media_errors"),
                 h.get("power_on_hours"), h.get("written_tb"),
                 None if h.get("healthy") is None else int(h["healthy"]), h.get("critical_warning")))
+
+    # --- backups ---
+    def backup(self, folder, keep, now=None):
+        """Consistent copy of the database (safe while the monitor runs) into
+        folder/monitor-YYYY-MM-DD.db; keeps the `keep` most recent copies. Returns the path."""
+        from datetime import datetime, timezone
+        os.makedirs(folder, exist_ok=True)
+        day = datetime.fromtimestamp(now or time.time(), timezone.utc).strftime("%Y-%m-%d")
+        path = os.path.join(folder, f"monitor-{day}.db")
+        tmp = path + ".tmp"
+        dest = sqlite3.connect(tmp)
+        try:
+            self.db.backup(dest)
+        finally:
+            dest.close()
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        copies = sorted(f for f in os.listdir(folder) if f.startswith("monitor-") and f.endswith(".db"))
+        for old in copies[:-keep] if keep > 0 else []:
+            os.remove(os.path.join(folder, old))
+        return path
 
     # --- maintenance ---
     def prune(self, retention_days):

@@ -84,6 +84,8 @@ class Config:
     daily_report_time: str = "07:00"
     database: str = "monitor.db"
     heartbeat_url: str = ""
+    backup_dir: str = ""
+    backup_keep: int = 14
     explorer_url: str = "https://beaconcha.in"
     request_timeout: int = 10
     notify_proposals: bool = True
@@ -138,6 +140,8 @@ def load_config(path):
         cfg.daily_report_time = g.get("daily_report_time", cfg.daily_report_time).strip('"')
         cfg.database = g.get("database", cfg.database)
         cfg.heartbeat_url = g.get("heartbeat_url", "").strip()
+        cfg.backup_dir = g.get("backup_dir", "").strip()
+        cfg.backup_keep = g.getint("backup_keep", cfg.backup_keep)
         cfg.explorer_url = g.get("explorer_url", cfg.explorer_url).strip().rstrip("/")
         cfg.request_timeout = g.getint("request_timeout", cfg.request_timeout)
         cfg.notify_proposals = g.getboolean("notify_proposals", cfg.notify_proposals)

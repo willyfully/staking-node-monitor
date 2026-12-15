@@ -514,6 +514,20 @@ class Monitor:
             self.send_report(now)
             self.store.set("next_report", int(self.next_report_time(now + 60).timestamp()))
             self.store.prune(self.th.retention_days)
+            self.daily_backup(now)
+
+    def daily_backup(self, now):
+        if not self.cfg.backup_dir:
+            return
+        try:
+            path = self.store.backup(self.cfg.backup_dir, self.cfg.backup_keep, now)
+            log.info("Database backed up to %s", path)
+            self.tracker.observe("backup", False, now=now)
+        except Exception as e:  # a failed backup must never stop monitoring
+            log.error("Backup failed: %s", e)
+            self.tracker.observe("backup", True, severity="warning", title=f"Database backup failed: {e}",
+                                 details=f"Backing up the database to {self.cfg.backup_dir} failed:\n{e}",
+                                 now=now)
 
     def send_report(self, now=None):
         text, html = build_report(self.store, self.cfg, now)
@@ -605,6 +619,8 @@ def main(argv=None):
     g.add_argument("--test-notify", action="store_true", help="send a test message and exit")
     g.add_argument("--check-config", action="store_true",
                    help="compare config.ini with config.example.ini: new and obsolete options")
+    g.add_argument("--backup", metavar="FOLDER", nargs="?", const="",
+                   help="back up the database now (to FOLDER, default: backup_dir) and exit")
     g.add_argument("--note", metavar="TEXT", help="add a manual note to the journal (see --host, --at)")
     g.add_argument("--journal", metavar="DAYS", type=int, help="print the journal of the last DAYS days")
     p.add_argument("--host", help="with --note: machine, client or validator group concerned")
@@ -616,6 +632,13 @@ def main(argv=None):
     if args.check_config:
         return check_config(args.config)
     cfg = load_config(args.config)
+    if args.backup is not None:
+        folder = args.backup or cfg.backup_dir
+        if not folder:
+            print("No folder: give one (--backup /path) or set backup_dir in [general].")
+            return 1
+        print("Backed up to", Store(cfg.database).backup(folder, cfg.backup_keep))
+        return 0
     if args.note or args.journal is not None:
         store = Store(cfg.database)
         if args.note:

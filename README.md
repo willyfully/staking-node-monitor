@@ -263,6 +263,34 @@ python3 -m unittest -v
 
 Tests run against a small fake beacon node / execution client (`tests/fake_node.py`).
 
+## Resilience
+
+The monitor runs at home, next to the nodes. Three things can go wrong, each with its answer:
+
+1. **The monitor or its machine stops**: nothing tells you, since the monitor is what would.
+   Set `heartbeat_url` to a dead man's switch such as [healthchecks.io](https://healthchecks.io)
+   (free): the monitor pings it every minute, and the service emails you when the pings stop.
+2. **Power or internet cut at home**: nodes and monitor go down together, and nothing at home
+   can warn you. Only an outside service can: the heartbeat above, and validator alerts from an
+   explorer such as beaconcha.in (notifications for offline validators), which watch the chain,
+   not your machines.
+3. **The monitor's machine or disk dies**: the history is lost. Set `backup_dir`: after each
+   daily report the monitor writes a consistent copy of its database
+   (`monitor-YYYY-MM-DD.db`, `backup_keep` copies). Put that folder on, or copy it to,
+   **another machine**, for example from the machine that receives the copies:
+
+   ```bash
+   # crontab on the other machine: fetch the backups every night
+   30 7 * * * rsync -a --delete user@monitor-host:/var/lib/node-monitor/backups/ ~/node-monitor-backups/
+   ```
+
+   Back up `config.ini` once too, somewhere private: it holds your SMTP password and webhook.
+
+   One-off backup: `python3 -m node_monitor -c config.ini --backup [/folder]`.
+   **Restore**: install the monitor on any machine, copy `config.ini`, then
+   `cp monitor-YYYY-MM-DD.db /var/lib/node-monitor/monitor.db` and start the service: the
+   history, open incidents and journal carry on.
+
 ## Checking a machine
 
 ```bash

@@ -500,6 +500,22 @@ smartmon_device_smart_healthy{disk="/dev/nvme0",type="nvme"} 1
         self.assertIn("container on proxmox-000", text)
         self.assertNotIn("CPU temp", text.split("MACHINES")[1].split("VALIDATORS")[0])
 
+    def test_backup(self):
+        import sqlite3
+        folder = os.path.join(self.tmp, "backups")
+        self.mon.store.add_journal(1, "note", "keep me", source="manual")
+        for day in range(5):
+            path = self.mon.store.backup(folder, keep=3, now=1797000000 + day * 86400)
+        files = sorted(os.listdir(folder))
+        self.assertEqual(len(files), 3)
+        self.assertTrue(path.endswith(files[-1]))
+        db = sqlite3.connect(path)
+        self.assertEqual(db.execute("SELECT text FROM journal").fetchone()[0], "keep me")
+        # daily hook: failures raise a warning instead of crashing
+        self.cfg.backup_dir = "/proc/forbidden"
+        self.mon.daily_backup(1797000000)
+        self.assertTrue(any("Database backup failed" in m[1] for m in self.rec.msgs))
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

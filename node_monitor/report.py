@@ -3,9 +3,9 @@
 import html
 import json
 import time
-from datetime import datetime, timezone
 
 from .incidents import fmt_duration
+from . import timeutil
 from .validators import SLASHED, status_bucket
 
 WINDOWS = [("24h", 86400), ("7d", 7 * 86400), ("30d", 30 * 86400)]
@@ -193,6 +193,7 @@ def _num(v, fmt="{:.0f}"):
 
 def build_report(store, cfg, now=None):
     now = now or int(time.time())
+    _TH["th"] = cfg.thresholds
     clients_table = []
     for c in cfg.clients:
         for kind in ("ec", "cc"):
@@ -287,7 +288,7 @@ def threshold_lines(cfg):
 
 
 def _ts(ts):
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return timeutil.fmt(ts)
 
 
 CLIENT_LEGEND = [
@@ -302,10 +303,29 @@ VALIDATOR_LEGEND = [
 ]
 
 
+_TH = {"th": None}  # thresholds of the report being built
+
+
+def _flags(rows, stats, rules):
+    """Turn (label, values, trend) rows into (label, values, trend, flags): flags[i] is True when
+    the value of window i crosses an alert threshold. rules: {label prefix: predicate(stats)}."""
+    out = []
+    for label, vals, trend in rows:
+        rule = next((r for prefix, r in rules.items() if label.startswith(prefix)), None)
+        flags = []
+        for w, _ in WINDOWS:
+            try:
+                flags.append(bool(rule and rule(stats[w])))
+            except (TypeError, KeyError):  # missing value
+                flags.append(False)
+        out.append((label, vals, trend, flags))
+    return out
+
+
 def _client_rows(c):
     s = {w: c["stats"][w] for w, _ in WINDOWS}
     lag = "Head lag slots (avg / p95)" if c["kind"] == "cc" else "Head age s (avg / p95)"
-    return [
+    rows = [
         ("Availability %", [_num(s[w].get("availability"), "{:.2f}") for w, _ in WINDOWS],
          _trend(s["24h"].get("availability"), s["7d"].get("availability"))),
         (lag, [_pair(s[w].get("avg_lag"), s[w].get("p95_lag"), "{:.1f}" if c["kind"] == "cc" else "{:.0f}")
@@ -317,11 +337,20 @@ def _client_rows(c):
         ("Downtime min (total / longest)",
          [_pair(s[w]["downtime"] / 60, s[w]["longest"] / 60) for w, _ in WINDOWS], ""),
     ]
+    th = _TH["th"]
+    cc = c["kind"] == "cc"
+    rules = {
+        "Availability": lambda x: x["availability"] < 99,
+        "Head lag": lambda x: x["p95_lag"] > th.cc_max_head_lag_slots,
+        "Head age": lambda x: x["p95_lag"] > th.ec_max_head_age_seconds,
+        "Peers": lambda x: x["avg_peers"] < (th.cc_min_peers if cc else th.ec_min_peers),
+    }
+    return _flags(rows, s, rules)
 
 
 def _group_rows(g):
     s = {w: g["stats"][w] for w, _ in WINDOWS}
-    return [
+    rows = [
         ("Attestation rate %", [_num(s[w].get("attestation_rate"), "{:.2f}") for w, _ in WINDOWS],
          _trend(s["24h"].get("attestation_rate"), s["7d"].get("attestation_rate"))),
         ("Missed attestations", [_num(s[w].get("missed")) for w, _ in WINDOWS], ""),
@@ -337,6 +366,12 @@ def _group_rows(g):
         ("Missed rewards ETH (blocks est.)", [_num(s[w].get("missed_blocks_eth"), "{:.5f}") for w, _ in WINDOWS],
          ""),
     ]
+    th = _TH["th"]
+    rules = {
+        "Attestation rate": lambda x: x["attestation_rate"] < th.attestation_rate_min_pct,
+        "Blocks (proposed / missed)": lambda x: x["missed_proposals"] > 0,
+    }
+    return _flags(rows, s, rules)
 
 
 def _per_epoch(stats, key):
@@ -366,7 +401,7 @@ def _host_rows(h):
 
     def trend(key):
         return _trend(s["24h"].get(key), s["7d"].get(key), higher_is_better=False, relative=True)
-    return [
+    rows = [
         ("CPU % (avg / p95)", pair("avg_cpu_pct", "p95_cpu_pct"), trend("p95_cpu_pct")),
         ("iowait % (avg / p95)", pair("avg_iowait_pct", "p95_iowait_pct"), trend("p95_iowait_pct")),
         ("Disk I/O busy % (avg / p95)", pair("avg_disk_util_pct", "p95_disk_util_pct"),
@@ -381,6 +416,30 @@ def _host_rows(h):
         ("Exporter reachable %", [_num(s[w].get("reachable"), "{:.2f}") for w, _ in WINDOWS], ""),
         ("Incidents", [str(s[w]["incidents"]) for w, _ in WINDOWS], ""),
     ]
+    th = _TH["th"]
+    rules = {
+        "iowait": lambda x: x["p95_iowait_pct"] >= th.iowait_max_pct,
+        "Disk I/O busy": lambda x: x["p95_disk_util_pct"] >= th.disk_util_max_pct,
+        "Memory used": lambda x: x["p95_mem_pct"] >= th.mem_max_pct,
+        "Swap used": lambda x: x["p95_swap_pct"] >= th.swap_max_pct,
+        "CPU temp": lambda x: x["max_cpu_temp"] >= th.cpu_temp_max_c,
+        "Disk temp": lambda x: x["max_disk_temp"] >= th.disk_temp_max_c,
+        "Clock offset": lambda x: x["max_offset_ms"] >= th.clock_max_offset_ms,
+        "Exporter reachable": lambda x: x["reachable"] < 99,
+    }
+    return _flags(rows, s, rules)
+
+
+def _disk_alert(d):
+    return d["used_pct"] >= _TH["th"].disk_warning_pct
+
+
+def _drive_alert(d):
+    th = _TH["th"]
+    return bool((d["healthy"] is not None and not d["healthy"])
+                or (d["wear_pct"] or 0) >= th.disk_wear_warning_pct
+                or (d["spare_pct"] is not None and d["spare_pct"] < 10)
+                or (d["media_errors"] or 0) > 0 or (d.get("critical_warning") or 0) > 0)
 
 
 def _disk_line(d):
@@ -425,7 +484,8 @@ def _journal_line(j):
 
 
 def render_text(d):
-    out = [f"Daily report — {_ts(d['now'])}", d["headline"], ""]
+    out = [f"Daily report — {_ts(d['now'])}", ("⚠ " if "critical" in d["headline"] else "") + d["headline"],
+           "⚠ = above an alert threshold", ""]
     width = 34
     header = f"{'':{width}} {'24h':>10} {'7d':>10} {'30d':>10}  trend"
     out += ["CLIENTS", "=" * len(header)] + CLIENT_LEGEND + [""]
@@ -436,8 +496,9 @@ def render_text(d):
         if c["last"] and c["last"]["version"]:
             out.append(f"  {c['last']['version']}")
         out.append(header)
-        for label, vals, trend in _client_rows(c):
-            out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
+        for label, vals, trend, flags in _client_rows(c):
+            out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}"
+                       + ("  ⚠" if any(flags) else ""))
         out.append("")
     if d["hosts"]:
         out += ["MACHINES", "=" * len(header)] + HOST_LEGEND + [""]
@@ -445,11 +506,12 @@ def render_text(d):
             out.append(f"host {h['name']}")
             if h["inventory"]:
                 out.append(f"  {h['inventory']}")
-            out += [f"  {_disk_line(x)}" for x in h["disks"]]
-            out += [f"  {_drive_line(x)}" for x in h["drives"]]
+            out += [f"  {'⚠ ' if _disk_alert(x) else ''}{_disk_line(x)}" for x in h["disks"]]
+            out += [f"  {'⚠ ' if _drive_alert(x) else ''}{_drive_line(x)}" for x in h["drives"]]
             out.append(header)
-            for label, vals, trend in _host_rows(h):
-                out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
+            for label, vals, trend, flags in _host_rows(h):
+                out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}"
+                       + ("  ⚠" if any(flags) else ""))
             out.append("")
     out += ["VALIDATORS", "=" * len(header)] + VALIDATOR_LEGEND + [""]
     if d["groups"]:
@@ -457,12 +519,14 @@ def render_text(d):
     for g in d["groups"]:
         out.append(f"{g['name']}: {_counts(g)}")
         out.append(header)
-        for label, vals, trend in _group_rows(g):
-            out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}")
+        for label, vals, trend, flags in _group_rows(g):
+            out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}"
+                       + ("  ⚠" if any(flags) else ""))
         out.append("")
     out += ["LAST 24H", "=" * len(header)]
     if d["incidents"]:
-        out += [_incident_line(i, d["now"]) for i in d["incidents"]]
+        out += [("⚠ " if i["severity"] == "critical" else "") + _incident_line(i, d["now"])
+                for i in d["incidents"]]
     else:
         out.append("No incidents.")
     out += ["", "JOURNAL (last 7 days)", "=" * len(header)]
@@ -480,6 +544,9 @@ def render_text(d):
     return "\n".join(out)
 
 
+RED = ";color:#d93025;font-weight:bold"
+
+
 def _legend_html(lines):
     return ("<p style='color:#5f6368;font-size:13px;margin-top:0'>"
             + html.escape(" ".join(lines)) + "</p>")
@@ -488,10 +555,10 @@ def _legend_html(lines):
 def _table_html(rows):
     th = "".join(f"<th style='text-align:right;padding:4px 10px;width:90px'>{w}</th>" for w, _ in WINDOWS)
     body = ""
-    for label, vals, trend in rows:
+    for label, vals, trend, flags in rows:
         color = {"▲": "#188038", "▼": "#d93025"}.get(trend, "#5f6368")
-        tds = "".join(f"<td style='text-align:right;padding:4px 10px;width:90px'>{html.escape(v)}</td>"
-                      for v in vals)
+        tds = "".join(f"<td style='text-align:right;padding:4px 10px;width:90px{RED if flag else ''}'>"
+                      f"{html.escape(v)}</td>" for v, flag in zip(vals, flags))
         body += (f"<tr><td style='padding:4px 10px;width:200px'>{html.escape(label)}</td>{tds}"
                  f"<td style='color:{color};padding:4px 10px'>{trend}</td></tr>")
     return ("<table style='border-collapse:collapse;font-size:14px;margin-bottom:16px'>"
@@ -501,7 +568,10 @@ def _table_html(rows):
 def render_html(d):
     e = html.escape
     parts = [f"<div style='font-family:Arial,Helvetica,sans-serif;color:#202124'>"
-             f"<h2>Daily report — {_ts(d['now'])}</h2><p><b>{e(d['headline'])}</b></p><h3>Clients</h3>"
+             f"<h2>Daily report — {_ts(d['now'])}</h2><p style='font-weight:bold"
+             f"{RED if 'critical' in d['headline'] else ''}'>{e(d['headline'])}</p>"
+             "<p style='color:#5f6368;font-size:13px'>Values in <span style='color:#d93025;font-weight:bold'>"
+             "bold red</span> are above an alert threshold.</p><h3>Clients</h3>"
              + _legend_html(CLIENT_LEGEND)]
     for c in d["clients"]:
         parts.append(f"<b>{e(c['name'])}</b>")
@@ -516,9 +586,11 @@ def render_html(d):
             parts.append(f"<b>host {e(h['name'])}</b>")
             if h["inventory"]:
                 parts.append(f" <span style='color:#5f6368'>{e(h['inventory'])}</span>")
-            lines = [_disk_line(x) for x in h["disks"]] + [_drive_line(x) for x in h["drives"]]
+            lines = ([(_disk_line(x), _disk_alert(x)) for x in h["disks"]]
+                     + [(_drive_line(x), _drive_alert(x)) for x in h["drives"]])
             if lines:
-                parts.append("<ul style='margin:4px 0'>" + "".join(f"<li>{e(x)}</li>" for x in lines) + "</ul>")
+                parts.append("<ul style='margin:4px 0'>" + "".join(
+                    f"<li style='{RED[1:] if alert else ''}'>{e(x)}</li>" for x, alert in lines) + "</ul>")
             parts.append(_table_html(_host_rows(h)))
     parts.append("<h3>Validators</h3>" + _legend_html(VALIDATOR_LEGEND))
     if d["groups"]:
@@ -528,7 +600,8 @@ def render_html(d):
         parts.append(_table_html(_group_rows(g)))
     parts.append("<h3>Last 24h</h3><ul>")
     if d["incidents"]:
-        parts += [f"<li>{e(_incident_line(i, d['now']))}</li>" for i in d["incidents"]]
+        parts += [f"<li style='{RED[1:] if i['severity'] == 'critical' else ('font-weight:bold' if i['closed'] is None else '')}'>"
+                  f"{e(_incident_line(i, d['now']))}</li>" for i in d["incidents"]]
     else:
         parts.append("<li>No incidents.</li>")
     parts.append("</ul><h3>Journal (last 7 days)</h3><ul>")

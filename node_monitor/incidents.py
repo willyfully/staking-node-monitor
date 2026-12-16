@@ -28,8 +28,9 @@ class IncidentTracker:
         self.open = {row["key"]: dict(row) for row in store.open_incidents()}
 
     def observe(self, key, failing, *, severity="warning", title="", details="",
-                fail_threshold=1, ok_threshold=1, now=None):
-        """Feed one observation. Opens/updates/closes the incident for `key`."""
+                fail_threshold=1, ok_threshold=1, now=None, notify=True):
+        """Feed one observation. Opens/updates/closes the incident for `key`.
+        notify=False records the incident (report, statistics) without sending messages."""
         now = now or int(time.time())
         if failing:
             self.ok_counts[key] = 0
@@ -40,12 +41,13 @@ class IncidentTracker:
                     inc_id = self.store.open_incident(key, severity, title, details, now)
                     self.open[key] = {"id": inc_id, "key": key, "severity": severity, "title": title,
                                       "opened": now, "last_notified": now, "details": details}
-                    self.notifier.send(severity, title, details)
+                    if notify:
+                        self.notifier.send(severity, title, details)
                 return
             escalated = severity == "critical" and inc["severity"] != "critical"
             reminder_due = (severity == "critical" and self.reminder_seconds > 0
                             and now - inc["last_notified"] >= self.reminder_seconds)
-            if escalated or reminder_due:
+            if (escalated or reminder_due) and notify:
                 prefix = "ESCALATED: " if escalated else \
                     f"STILL FAILING ({fmt_duration(now - inc['opened'])}): "
                 self.notifier.send(severity, prefix + title, details)
@@ -60,8 +62,9 @@ class IncidentTracker:
                 self.store.update_incident(inc["id"], closed=now, details=inc["details"])
                 del self.open[key]
                 duration = fmt_duration(now - inc["opened"])
-                self.notifier.send("resolved", f"RESOLVED: {inc['title']}",
-                                   f"Resolved after {duration}.\n\n{details}".rstrip())
+                if notify:
+                    self.notifier.send("resolved", f"RESOLVED: {inc['title']}",
+                                       f"Resolved after {duration}.\n\n{details}".rstrip())
 
     def update(self, key, severity, title, details, every_seconds, now=None):
         """Send a progress message for an open incident, at most every `every_seconds`."""

@@ -53,6 +53,7 @@ class Thresholds:
     cpu_temp_max_c: float = 85.0
     disk_temp_max_c: float = 70.0
     disk_wear_warning_pct: float = 80.0
+    attestation_rate_min_pct: float = 99.0  # report only: highlighted below this
 
 
 @dataclass
@@ -82,6 +83,8 @@ class DiscordConfig:
 class Config:
     check_interval: int = 60
     daily_report_time: str = "07:00"
+    timezone: str = "UTC"
+    report_only_alerts: set = field(default_factory=set)
     database: str = "monitor.db"
     heartbeat_url: str = ""
     backup_dir: str = ""
@@ -138,6 +141,8 @@ def load_config(path):
         g = parser["general"]
         cfg.check_interval = g.getint("check_interval", cfg.check_interval)
         cfg.daily_report_time = g.get("daily_report_time", cfg.daily_report_time).strip('"')
+        cfg.timezone = g.get("timezone", cfg.timezone).strip()
+        cfg.report_only_alerts = _levels(g.get("report_only_alerts", ""))
         cfg.database = g.get("database", cfg.database)
         cfg.heartbeat_url = g.get("heartbeat_url", "").strip()
         cfg.backup_dir = g.get("backup_dir", "").strip()

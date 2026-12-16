@@ -2,6 +2,7 @@ Example report: generic names and synthetic figures (30 days of history), render
 
 Daily report — 2026-12-14 07:00 UTC
 All good: no open incidents
+⚠ = above an alert threshold
 
 CLIENTS
 ==========================================================================
@@ -64,7 +65,7 @@ host node-a
   Memory used % (p95 / max)           60 / 63    60 / 64    60 / 64  =
   Swap used % (p95 / max)               2 / 2      2 / 3      2 / 3  =
   CPU temp °C (p95 / max)             71 / 75    71 / 78    71 / 78  =
-  Disk temp °C (p95 / max)            53 / 73    53 / 73    53 / 73  =
+  Disk temp °C (p95 / max)            53 / 73    53 / 73    53 / 73  =  ⚠
   Clock offset ms (max)                     6          6          7  
   Exporter reachable %                 100.00     100.00     100.00  
   Incidents                                 1          1          1  
@@ -114,14 +115,14 @@ rocketpool-1: 24 active, 4 exited
   Missed attestations                      33        226       1001  
   Effectiveness %                       95.41      95.46      95.43  =
   Attestation rewards ETH             0.04693    0.32997    1.41429  
-  Blocks (proposed / missed)            1 / 0      2 / 0      5 / 1  
+  Blocks (proposed / missed)            1 / 0      2 / 0      5 / 1    ⚠
   Block rewards ETH                   0.08937    0.15591    0.41250  
   Missed rewards ETH (attest.)        0.00226    0.01568    0.06779  =
   Missed rewards ETH (blocks est.)    0.00000    0.00000    0.08363  
 
 rocketpool-2: 18 active, 6 exited
                                           24h         7d        30d  trend
-  Attestation rate %                    98.59      99.10      99.05  ▼
+  Attestation rate %                    98.59      99.10      99.05  ▼  ⚠
   Missed attestations                      57        256       1154  
   Effectiveness %                       94.08      94.93      94.86  ▼
   Attestation rewards ETH             0.03471    0.24610    1.05439  

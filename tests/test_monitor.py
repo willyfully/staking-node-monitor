@@ -465,7 +465,7 @@ keys_dir = /tmp
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             main(["-c", ini, "--journal", "100000"])
-        self.assertIn("2026-12-14 10:30 [note] jb: Cleaned fan and heatsink", out.getvalue())
+        self.assertIn("2026-12-14 10:30 UTC [note] jb: Cleaned fan and heatsink", out.getvalue())
 
     def test_proxmox_host_and_container(self):
         from node_monitor.hosts import disk_health, parse_metrics, strip_host_hardware, temperatures
@@ -515,6 +515,46 @@ smartmon_device_smart_healthy{disk="/dev/nvme0",type="nvme"} 1
         self.cfg.backup_dir = "/proc/forbidden"
         self.mon.daily_backup(1797000000)
         self.assertTrue(any("Database backup failed" in m[1] for m in self.rec.msgs))
+
+    def test_timezone(self):
+        from datetime import datetime, timezone
+        from node_monitor import timeutil
+        try:
+            self.cfg.timezone = "Europe/Paris"
+            timeutil.set_timezone(self.cfg.timezone)
+            store = self.mon.store
+            store.x("DELETE FROM kv WHERE key IN ('next_report', 'report_time')")
+            now = int(datetime(2026, 12, 16, 5, 0, tzinfo=timezone.utc).timestamp())  # 06:00 in Paris
+            self.cfg.daily_report_time = "07:00"
+            self.mon.maybe_report(now)
+            self.assertEqual(store.get("next_report"), now + 3600)    # 07:00 Paris = 06:00 UTC in winter
+            self.assertEqual(timeutil.fmt(now), "2026-12-16 06:00 CET")
+            summer = int(datetime(2026, 7, 1, 5, 0, tzinfo=timezone.utc).timestamp())
+            self.assertEqual(timeutil.fmt(summer), "2026-07-01 07:00 CEST")
+            self.assertEqual(timeutil.parse("2026-12-16 07:00"), now + 3600)
+            self.assertIsNotNone(timeutil.resolve("local"))
+        finally:
+            timeutil.set_timezone("UTC")
+
+    def test_report_only_alerts_and_highlighting(self):
+        self.cfg.report_only_alerts = {"memory", "disk_temp"}
+        self.primary.nvme_temp = 80.0      # disk_temp: report only
+        self.primary.disk_avail = 80e9     # disk 96%: still alerted
+        now = int(time.time())
+        for i in range(6):
+            self.mon.check_hosts(now + 60 * i)
+        titles = [m[1] for m in self.rec.msgs]
+        self.assertFalse(any("temperature" in t for t in titles), titles)
+        self.assertTrue(any("disk / 96% full" in t for t in titles), titles)
+        keys = [r["key"] for r in self.mon.store.open_incidents()]
+        self.assertIn("host:ecc:disk_temp:nvme0", keys)        # still recorded for the report
+        text, html = build_report(self.mon.store, self.cfg, now=now + 400)
+        temp_row = [line for line in text.splitlines() if line.strip().startswith("Disk temp")][0]
+        self.assertTrue(temp_row.endswith("⚠"), temp_row)
+        self.assertIn("⚠ Disk (system, /): 96% used", text)
+        self.assertIn("color:#d93025;font-weight:bold", html)
+        cpu_row = [line for line in text.splitlines() if line.strip().startswith("CPU %")][0]
+        self.assertFalse(cpu_row.endswith("⚠"))
 
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))

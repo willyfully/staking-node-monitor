@@ -4,7 +4,7 @@ import argparse
 import logging
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import requests
 
@@ -19,6 +19,7 @@ from .report import build_report
 from .store import Store
 from .incidents import fmt_duration
 from .rollup import rollup
+from . import timeutil
 from .validators import (SLASHED, attesting_by_group, check_liveness, check_proposals, check_rewards, refresh_validators,
                          sync_assignments, upcoming_proposals)
 
@@ -44,6 +45,7 @@ class Monitor:
     def __init__(self, cfg, store=None, notifier=None):
         self.cfg = cfg
         self.th = cfg.thresholds
+        timeutil.set_timezone(cfg.timezone)
         self.store = store or Store(cfg.database)
         self.notifier = notifier or Notifier(cfg)
         self.close_orphan_incidents()
@@ -116,7 +118,7 @@ class Monitor:
 
     def when(self, slot, now):
         t = self.clock.slot_time(slot)
-        return (datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return (timeutil.fmt(t)
                 + f" (in {fmt_duration(max(0, t - now))})")
 
     # ---------- status text ----------
@@ -215,10 +217,11 @@ class Monitor:
                 sev, msg = active.get(key, ("warning", ""))
                 threshold = (self.th.fail_checks_before_alert if key.endswith(":exporter")
                              else self.th.host_checks_before_alert)
+                check = key.split(":")[2]  # host:<name>:<check>[:<disk>]
                 self.tracker.observe(
                     key, key in active, severity=sev, title=f"host {h.name}: {msg}",
                     details="\n".join([f"Host {h.name}: {msg}", "", "Current state:"] + self.status_lines()),
-                    fail_threshold=threshold, now=now)
+                    fail_threshold=threshold, now=now, notify=check not in self.cfg.report_only_alerts)
 
     def track_version(self, client, kind, version, now):
         if not version:
@@ -499,7 +502,7 @@ class Monitor:
     # ---------- report ----------
     def next_report_time(self, now):
         hh, mm = map(int, self.cfg.daily_report_time.split(":"))
-        today = datetime.fromtimestamp(now, timezone.utc).replace(hour=hh, minute=mm, second=0,
+        today = datetime.fromtimestamp(now, timeutil.tz()).replace(hour=hh, minute=mm, second=0,
                                                                     microsecond=0)
         return today if today.timestamp() > now else today + timedelta(days=1)
 
@@ -531,7 +534,7 @@ class Monitor:
 
     def send_report(self, now=None):
         text, html = build_report(self.store, self.cfg, now)
-        date = datetime.fromtimestamp(now or time.time(), timezone.utc).strftime("%Y-%m-%d")
+        date = timeutil.fmt(now or time.time(), "%Y-%m-%d")
         self.notifier.send("report", f"Daily node report {date}", text, html, is_report=True)
 
     # ---------- loop ----------
@@ -644,12 +647,12 @@ def main(argv=None):
         if args.note:
             ts = int(time.time())
             if args.at:
-                ts = int(datetime.strptime(args.at, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
+                ts = timeutil.parse(args.at)
             store.add_journal(ts, "note", args.note, host=args.host, source="manual")
             print("Note added.")
             return 0
         for row in store.journal(int(time.time()) - args.journal * 86400):
-            when = datetime.fromtimestamp(row["ts"], timezone.utc).strftime("%Y-%m-%d %H:%M")
+            when = timeutil.fmt(row["ts"])
             print(f"{when} [{row['category']}] {row['host'] or '-'}: {row['text']}")
         return 0
     if args.test_notify:

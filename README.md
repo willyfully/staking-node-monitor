@@ -78,7 +78,11 @@ The daily report shows each machine's inventory and the journal of the last 7 da
 
 ## Daily report
 
-Sent by email (HTML + plain text) and/or Discord at a fixed UTC time:
+Sent by email (HTML + plain text) and/or Discord at a fixed time (`daily_report_time`, in
+the `timezone` you choose: UTC, the server's local time, or a zone name). Values above an
+alert threshold are shown in **bold red** in the email and marked ⚠ in plain text. Alert types
+listed in `report_only_alerts` (for example memory and temperatures) are never sent as messages
+but still appear in the report.
 
 - **Clients**: availability, incident count, total and longest downtime, average peers,
   95th percentile head lag, current client version.

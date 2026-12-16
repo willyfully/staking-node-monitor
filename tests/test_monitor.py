@@ -588,6 +588,50 @@ smartmon_device_smart_healthy{disk="/dev/nvme0",type="nvme"} 1
         msgs = epoch(5, [102])                         # a new miss opens a new alert
         self.assertEqual([m[0] for m in msgs], ["warning"])
 
+    def test_catch_up_after_stop(self):
+        now = int(time.time())
+        self.mon.check_clients(now)
+        self.mon.refresh_validators(now, force=True)
+        clock = self.mon.clock
+        e = clock.epoch()
+        at = lambda n: clock.slot_time((e + n) * 32 + 20)  # noqa: E731
+        self.mon.check_epochs(at(0))                       # running normally...
+        self.primary.not_live = {102}                      # ...then stopped for 15 epochs
+        self.primary.duties = {e + 5: [((e + 5) * 32 + 7, 109)]}
+        self.rec.clear()
+        self.mon.check_epochs(at(15))                      # restart: queue the gap
+        queued = self.mon.store.get("backfill")["todo"]
+        self.assertEqual(queued, list(range(e - 1, e + 13)))
+        self.mon.backfill_step(at(15))                     # 10 epochs per check
+        self.assertTrue(self.mon.store.get("backfill"))
+        self.assertFalse(any(m[1].startswith("Catch-up") for m in self.rec.msgs))
+        self.mon.backfill_step(at(15) + 60)
+        self.assertIsNone(self.mon.store.get("backfill"))
+        summary = [m for m in self.rec.msgs if m[1].startswith("Catch-up")]
+        self.assertEqual(len(summary), 1, [m[1] for m in self.rec.msgs])
+        self.assertIn("missed attestation(s), 1 block(s) proposed", summary[0][1])
+        self.assertIn("rp1: 14 missed attestation(s) by 1 validator(s)", summary[0][2])
+        self.assertIn("hd: block proposed by validator 109", summary[0][2])
+        # backfilled epochs count in the statistics, at their own time
+        rows = self.mon.store.q("SELECT ts, active FROM epochs WHERE grp='rp1' AND epoch=?", (e + 3,))
+        self.assertEqual(rows[0]["active"], 3)
+        self.assertEqual(rows[0]["ts"], clock.slot_time((e + 3) * 32))
+        self.assertIn("catch-up", [r["category"] for r in self.mon.store.journal(0)])
+
+    def test_catch_up_without_past_duties(self):
+        now = int(time.time())
+        self.mon.check_clients(now)
+        self.mon.refresh_validators(now, force=True)
+        clock = self.mon.clock
+        e = clock.epoch()
+        self.mon.check_epochs(clock.slot_time(e * 32 + 20))
+        self.primary.duties = {e + 2: [((e + 2) * 32 + 4, 101)]}
+        self.primary.duties_fail = True                    # duties endpoint refuses past epochs
+        self.mon.check_epochs(clock.slot_time((e + 5) * 32 + 20))
+        self.mon.backfill_step(clock.slot_time((e + 5) * 32 + 20))
+        summary = [m for m in self.rec.msgs if m[1].startswith("Catch-up")][0]
+        self.assertIn("rp1: block proposed by validator 101", summary[2])
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

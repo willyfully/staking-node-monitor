@@ -94,6 +94,8 @@ class Config:
     request_timeout: int = 10
     notify_proposals: bool = True
     notify_duties: bool = True
+    backfill_max_hours: float = 24.0
+    backfill_epochs_per_check: int = 10
     thresholds: Thresholds = field(default_factory=Thresholds)
     email: EmailConfig = field(default_factory=EmailConfig)
     discord: DiscordConfig = field(default_factory=DiscordConfig)
@@ -152,6 +154,8 @@ def load_config(path):
         cfg.request_timeout = g.getint("request_timeout", cfg.request_timeout)
         cfg.notify_proposals = g.getboolean("notify_proposals", cfg.notify_proposals)
         cfg.notify_duties = g.getboolean("notify_duties", cfg.notify_duties)
+        cfg.backfill_max_hours = g.getfloat("backfill_max_hours", cfg.backfill_max_hours)
+        cfg.backfill_epochs_per_check = g.getint("backfill_epochs_per_check", cfg.backfill_epochs_per_check)
 
     if parser.has_section("thresholds"):
         t = parser["thresholds"]

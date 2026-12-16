@@ -162,7 +162,7 @@ def check_rewards(beacon, store, epoch, now=None):
             if candidates:
                 ib = ideal_by_eb[max(candidates)]
                 ideal += sum(int(ib.get(k, 0)) for k in ("head", "target", "source"))
-        store.save_rewards(epoch, grp, now, actual, ideal, sorted(missed))
+        store.save_rewards(epoch, grp, now, actual, ideal, sorted(missed), active=len(indices))
         result[grp] = sorted(missed)
     return result
 
@@ -209,6 +209,34 @@ def check_proposals(beacon, store, epoch, now=None, ec=None):
                 except (ApiError, KeyError, ValueError, TypeError) as e:
                     log.warning("Execution reward unavailable for slot %s: %s", slot, e)
         store.save_proposal(slot, now, p["grp"], idx, p["status"], p["cl_gwei"], p["el_gwei"], p["el_source"])
+        out.append(p)
+    return out
+
+
+def proposals_from_headers(beacon, store, epoch, slots_per_epoch, now, ec=None):
+    """Fallback for past epochs when proposer duties are not served: find our blocks by reading
+    each slot's header (missed proposals cannot be told apart from other validators' then)."""
+    ours = {r["idx"]: r["grp"] for r in store.validators() if r["idx"] is not None}
+    out = []
+    for slot in range(epoch * slots_per_epoch, (epoch + 1) * slots_per_epoch):
+        header = beacon.block_header(slot)
+        if header is None:
+            continue
+        idx = int(header["header"]["message"]["proposer_index"])
+        if idx not in ours:
+            continue
+        p = {"grp": ours[idx], "idx": idx, "slot": slot, "status": "proposed",
+             "cl_gwei": None, "el_gwei": None, "el_source": None, "recipient": None}
+        try:
+            p["cl_gwei"] = beacon.block_rewards(slot)
+        except (ApiError, KeyError, ValueError):
+            pass
+        if ec is not None:
+            try:
+                p["el_gwei"], p["el_source"], p["recipient"] = execution_reward(beacon, ec, slot)
+            except (ApiError, KeyError, ValueError, TypeError):
+                pass
+        store.save_proposal(slot, now, p["grp"], idx, "proposed", p["cl_gwei"], p["el_gwei"], p["el_source"])
         out.append(p)
     return out
 

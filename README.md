@@ -34,6 +34,16 @@ Noise control: a client must fail several checks in a row before an alert (defau
 a machine resource 5 checks (about 5 minutes), `missed_epochs_before_alert` can require
 several missed attestations in a row before a validator counts as offline. Critical alerts are repeated every few hours while they last (default 6 h).
 
+### Catch-up after a stop
+
+When the monitor restarts after a stop (reboot, crash, power cut), it reads the epochs it
+missed back from the chain, up to `backfill_max_hours` (24 h), a few epochs per check:
+missed attestations, attestation rewards and blocks proposed (with their rewards) are added to
+the statistics at their real time, and **one summary message** tells you what happened:
+`Catch-up after 3 h 10 min: 42 missed attestation(s), 1 block(s) proposed`. Client health and
+machine resources are live measurements and cannot be recovered; missed proposals are only
+found if the beacon node still serves the proposer duties of past epochs.
+
 ### Block rewards
 
 For each block proposed, the success message gives the consensus reward

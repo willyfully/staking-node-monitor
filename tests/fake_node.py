@@ -21,6 +21,7 @@ class FakeNode:
         self.missed_slots = set()
         self.sync = {}             # period -> set of indices
         self.mev = True
+        self.duties_fail = False   # past epochs: some clients do not serve proposer duties
         # node_exporter state; counters advance by the given rates per call
         self.cpu = {"idle": 1000.0, "iowait": 10.0, "user": 100.0, "system": 50.0}
         self.cpu_rates = {"idle": 7.0, "iowait": 0.5, "user": 2.0, "system": 0.5}  # per scrape, 10 s, 1 CPU
@@ -78,6 +79,8 @@ class FakeNode:
                 if p == "/eth/v1/config/spec":
                     return self._send(200, {"data": {"SECONDS_PER_SLOT": "12", "SLOTS_PER_EPOCH": "32"}})
                 if p.startswith("/eth/v1/validator/duties/proposer/"):
+                    if node.duties_fail:
+                        return self._send(400, {"message": "epoch out of range"})
                     ep = int(p.rsplit("/", 1)[1])
                     return self._send(200, {"data": [{"slot": str(s), "validator_index": str(i), "pubkey": "0x"}
                                                      for s, i in node.duties.get(ep, [])]})

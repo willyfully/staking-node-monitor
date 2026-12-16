@@ -20,7 +20,7 @@ from .store import Store
 from .incidents import fmt_duration
 from .rollup import rollup
 from . import timeutil
-from .validators import (SLASHED, attesting_by_group, check_liveness, check_proposals, check_rewards, refresh_validators,
+from .validators import (SLASHED, attesting_by_group, proposals_from_headers, check_liveness, check_proposals, check_rewards, refresh_validators,
                          sync_assignments, upcoming_proposals)
 
 log = logging.getLogger("node_monitor")
@@ -326,9 +326,12 @@ class Monitor:
         if self.clock.slot_in_epoch(now) < EPOCH_CHECK_FROM_SLOT:
             return
         target = current - 1
-        if self.store.get("last_epoch_checked", -1) >= target:
+        last = self.store.get("last_epoch_checked", -1)
+        if last >= target:
             return
         self.store.set("last_epoch_checked", target)
+        if last >= 0 and target - last > 1:
+            self.queue_backfill(last, target, now)
         beacon = self.chain_beacon()
         if beacon is None:
             log.warning("No reachable beacon node: skipping duty checks for epoch %s", target)
@@ -370,6 +373,107 @@ class Monitor:
         # Missed attestations, judged on epoch target-1 (on-chain inclusion when available).
         for g in self.cfg.groups:
             self.evaluate_attestations(g.name, target - 1, now)
+
+    # ---------- catch-up after a stop ----------
+    def queue_backfill(self, last, target, now):
+        """Epochs skipped while the monitor was stopped: rewards for last..target-2 and proposals
+        for last+1..target-1 (normal checks did the rest), within backfill_max_hours."""
+        max_epochs = int(self.cfg.backfill_max_hours * 3600 / (self.clock.sps * self.clock.spe))
+        if max_epochs <= 0:
+            return
+        lo = max(last, target - max_epochs)
+        hi = target - 2
+        if hi < lo:
+            return
+        q = self.store.get("backfill") or {"todo": [], "gap_from": None, "gap_to": None,
+                                           "epochs": 0, "skipped": 0, "missed": {}, "lost_gwei": {},
+                                           "proposed": [], "missed_blocks": [], "errors": 0}
+        todo = set(q["todo"]) | set(range(lo, hi + 1))
+        q["todo"] = sorted(todo)
+        q["skipped"] += max(0, (target - max_epochs) - last)
+        start = self.clock.slot_time((last + 1) * self.clock.spe)
+        q["gap_from"] = min(q["gap_from"] or start, start)
+        q["gap_to"] = now
+        self.store.set("backfill", q)
+        log.info("Catch-up queued for %d epoch(s) (%s to %s)", len(q["todo"]), lo, hi)
+
+    def backfill_step(self, now):
+        q = self.store.get("backfill")
+        if not q:
+            return
+        beacon = self.chain_beacon()
+        if beacon is None:
+            return
+        ec = self.chain_ec()
+        batch, q["todo"] = q["todo"][:self.cfg.backfill_epochs_per_check], q["todo"][self.cfg.backfill_epochs_per_check:]
+        for epoch in batch:
+            when = self.clock.slot_time(epoch * self.clock.spe)
+            try:
+                for grp, missed in check_rewards(beacon, self.store, epoch, when).items():
+                    for i in missed:
+                        key = f"{grp}:{i}"
+                        q["missed"][key] = q["missed"].get(key, 0) + 1
+                row = self.store.q("SELECT grp, ideal_gwei - actual_gwei l FROM epochs WHERE epoch=?", (epoch,))
+                for r in row:
+                    if r["l"] is not None:
+                        q["lost_gwei"][r["grp"]] = q["lost_gwei"].get(r["grp"], 0) + max(0, r["l"])
+            except (ApiError, KeyError, ValueError) as e:
+                log.warning("Catch-up: attestation rewards unavailable for epoch %s: %s", epoch, e)
+                q["errors"] += 1
+            # proposals of the following epoch (rewards lag proposals by one epoch)
+            try:
+                try:
+                    found = check_proposals(beacon, self.store, epoch + 1, when + self.clock.spe * self.clock.sps,
+                                            ec=ec)
+                except ApiError:
+                    found = proposals_from_headers(beacon, self.store, epoch + 1, self.clock.spe,
+                                                   when + self.clock.spe * self.clock.sps, ec=ec)
+                for p in found:
+                    item = [p["grp"], p["idx"], p["slot"], (p["cl_gwei"] or 0) + (p["el_gwei"] or 0)]
+                    (q["proposed"] if p["status"] == "proposed" else q["missed_blocks"]).append(item)
+            except ApiError as e:
+                log.warning("Catch-up: proposals unavailable for epoch %s: %s", epoch + 1, e)
+            q["epochs"] += 1
+        if q["todo"]:
+            self.store.set("backfill", q)
+            return
+        self.store.x("DELETE FROM kv WHERE key='backfill'")
+        self.send_backfill_summary(q, now)
+
+    def send_backfill_summary(self, q, now):
+        down = fmt_duration(q["gap_to"] - q["gap_from"]) if q["gap_from"] else "a while"
+        missed_total = sum(q["missed"].values())
+        lines = [f"The monitor was not checking the chain for about {down} "
+                 f"({timeutil.fmt(q['gap_from'])} → {timeutil.fmt(q['gap_to'])}).",
+                 f"Recovered from the chain: {q['epochs']} epoch(s)"
+                 + (f", {q['errors']} unavailable" if q["errors"] else "")
+                 + (f"; {q['skipped']} older epoch(s) beyond backfill_max_hours were not read." if q["skipped"]
+                    else "."), ""]
+        by_group = {}
+        for key, n in q["missed"].items():
+            grp, idx = key.split(":")
+            by_group.setdefault(grp, {})[int(idx)] = n
+        for g in self.cfg.groups:
+            vals = by_group.get(g.name, {})
+            lost = q["lost_gwei"].get(g.name, 0) / 1e9
+            if vals:
+                ordered = sorted(vals, key=lambda i: (-vals[i], i))
+                lines.append(f"{g.name}: {sum(vals.values())} missed attestation(s) by {len(vals)} validator(s), "
+                             f"{lost:.5f} ETH of attestation rewards missed")
+                lines.append(self.validator_list(ordered, vals, limit=10))
+            else:
+                lines.append(f"{g.name}: no missed attestation ({lost:.5f} ETH below the maximum)")
+        for grp, idx, slot, gwei in q["proposed"]:
+            lines.append(f"{grp}: block proposed by validator {idx} at slot {slot}" +
+                         (f", {gwei / 1e9:.4f} ETH" if gwei else ""))
+        for grp, idx, slot, _ in q["missed_blocks"]:
+            lines.append(f"{grp}: MISSED block proposal by validator {idx} at slot {slot}")
+        level = "critical" if q["missed_blocks"] else ("warning" if missed_total else "info")
+        title = (f"Catch-up after {down}: {missed_total} missed attestation(s)"
+                 + (f", {len(q['proposed'])} block(s) proposed" if q["proposed"] else "")
+                 + (f", {len(q['missed_blocks'])} MISSED" if q["missed_blocks"] else ""))
+        self.store.add_journal(now, "catch-up", title)
+        self.notifier.send(level, title, "\n".join(lines))
 
     def check_upcoming(self, now):
         """Announce newly assigned block proposals and sync committee duties (once per epoch)."""
@@ -554,6 +658,7 @@ class Monitor:
         if self.clock and self.cfg.groups:
             self.refresh_validators(now)
             self.check_epochs(now)
+            self.backfill_step(now)
             if self.cfg.notify_duties:
                 self.check_upcoming(now)
         try:

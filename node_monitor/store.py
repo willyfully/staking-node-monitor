@@ -215,11 +215,13 @@ class Store:
                "ON CONFLICT(epoch, grp) DO UPDATE SET active=excluded.active, live=excluded.live, "
                "missed=excluded.missed", (epoch, grp, ts, active, live, json.dumps(missed)))
 
-    def save_rewards(self, epoch, grp, ts, actual, ideal, missed_chain):
-        self.x("INSERT INTO epochs(epoch, grp, ts, actual_gwei, ideal_gwei, missed_chain) VALUES (?,?,?,?,?,?) "
+    def save_rewards(self, epoch, grp, ts, actual, ideal, missed_chain, active=None):
+        self.x("INSERT INTO epochs(epoch, grp, ts, active, actual_gwei, ideal_gwei, missed_chain) "
+               "VALUES (?,?,?,?,?,?,?) "
                "ON CONFLICT(epoch, grp) DO UPDATE SET actual_gwei=excluded.actual_gwei, "
-               "ideal_gwei=excluded.ideal_gwei, missed_chain=excluded.missed_chain",
-               (epoch, grp, ts, actual, ideal, json.dumps(missed_chain)))
+               "ideal_gwei=excluded.ideal_gwei, missed_chain=excluded.missed_chain, "
+               "active=COALESCE(epochs.active, excluded.active)",
+               (epoch, grp, ts, active, actual, ideal, json.dumps(missed_chain)))
 
     def epoch_misses(self, grp, first_epoch, last_epoch):
         """[(epoch, active, [missed indices])] using on-chain results when known, else liveness."""

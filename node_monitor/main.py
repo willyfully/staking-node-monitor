@@ -462,7 +462,8 @@ class Monitor:
         """A validator is offline once it has missed K attestations in a row (default 2): an
         isolated miss is normal and only shows in the daily report. The alert opens when a
         validator goes offline; while it lasts, a message is sent for each epoch where more
-        validators go offline; it is resolved once no validator has been offline for 2 epochs."""
+        validators go offline; it is resolved once every validator has attested for
+        `clean_epochs_to_resolve` epochs in a row."""
         key = f"validators:{grp}:attestations"
         k = max(1, self.th.missed_epochs_before_alert)
         rows = self.store.epoch_misses(grp, epoch - k, epoch)
@@ -486,7 +487,7 @@ class Monitor:
             key, bool(offline), severity="warning",
             title=f"{grp}: {len(offline)}/{active} validator(s) offline (epoch {epoch})",
             details=f"{head}{offline_list}\n\n{summary}{state}",
-            fail_threshold=1, ok_threshold=2, now=now)
+            fail_threshold=1, ok_threshold=max(1, self.th.clean_epochs_to_resolve), now=now)
 
         new = sorted(offline - prev)
         if inc and new:

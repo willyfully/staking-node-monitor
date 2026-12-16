@@ -276,8 +276,12 @@ def threshold_lines(cfg):
             f"Alert after {t.host_checks_before_alert} checks in a row (~{n_host // 60} min)",
         ]),
         ("Validators", [
-            f"Offline after {t.missed_epochs_before_alert} missed attestations in a row; "
-            "isolated misses are only reported here",
+            ("Alert as soon as a validator misses an attestation"
+             if t.missed_epochs_before_alert <= 1 else
+             f"Offline after {t.missed_epochs_before_alert} missed attestations in a row; "
+             "isolated misses are only reported here")
+            + f"; one message per epoch with newly missing validators; resolved after "
+            f"{t.clean_epochs_to_resolve} epoch(s) with every validator attesting",
             "Missed block proposal or slashing: critical alert",
         ]),
         ("Reminders", [

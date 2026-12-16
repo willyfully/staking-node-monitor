@@ -100,6 +100,8 @@ class MonitorTest(unittest.TestCase):
         self.assertTrue(all(m[0] == "resolved" for m in self.rec.msgs))
 
     def test_validators_and_duties(self):
+        self.cfg.thresholds.missed_epochs_before_alert = 2
+        self.cfg.thresholds.clean_epochs_to_resolve = 2
         now = int(time.time())
         self.mon.check_clients(now)
         self.mon.refresh_validators(now, force=True)
@@ -332,7 +334,7 @@ keys_dir = /tmp
         with contextlib.redirect_stdout(out):
             check_config(path)
         text = out.getvalue()
-        self.assertIn("[thresholds] missed_epochs_before_alert = 2", text)
+        self.assertIn("[thresholds] missed_epochs_before_alert = 1", text)
         self.assertIn("[thresholds] critical_missed_ratio", text.split("Obsolete")[1])
         self.assertNotIn("check_interval", text)
 
@@ -350,6 +352,7 @@ keys_dir = /tmp
         self.assertEqual(store.get("next_report"), now + 1800)
 
     def test_isolated_misses_do_not_alert(self):
+        self.cfg.thresholds.missed_epochs_before_alert = 2
         now = int(time.time())
         self.mon.check_clients(now)
         self.mon.refresh_validators(now, force=True)
@@ -555,6 +558,35 @@ smartmon_device_smart_healthy{disk="/dev/nvme0",type="nvme"} 1
         self.assertIn("color:#d93025;font-weight:bold", html)
         cpu_row = [line for line in text.splitlines() if line.strip().startswith("CPU %")][0]
         self.assertFalse(cpu_row.endswith("⚠"))
+
+    def test_alert_at_first_miss(self):
+        """Default: alert at the first miss, one message per epoch with new misses, recovery as
+        soon as every validator has attested."""
+        now = int(time.time())
+        self.mon.check_clients(now)
+        self.mon.refresh_validators(now, force=True)
+        clock = self.mon.clock
+        e = clock.epoch()
+
+        def epoch(n, missing):
+            self.primary.not_live = set(missing)
+            self.rec.clear()
+            self.mon.check_epochs(clock.slot_time((e + n) * 32 + 20))
+            return [m for m in self.rec.msgs if "offline" in m[1] or "RESOLVED" in m[1]]
+
+        epoch(0, [])                                   # rewards for e-2: clean, nothing yet
+        msgs = epoch(1, [101])
+        self.assertEqual([m[0] for m in msgs], ["warning"])
+        self.assertIn("1/3 validator(s) offline", msgs[0][1])
+        self.assertEqual(epoch(2, [101]), [])          # same validator again: no new message
+        msgs = epoch(3, [101, 102, 103])
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("2 more validator(s) offline — 3/3 offline", msgs[0][1])
+        msgs = epoch(4, [])                             # everyone attested: resolved at once
+        self.assertEqual([m[0] for m in msgs], ["resolved"])
+        self.assertIn("Attestation rewards missed", msgs[0][2])
+        msgs = epoch(5, [102])                         # a new miss opens a new alert
+        self.assertEqual([m[0] for m in msgs], ["warning"])
 
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))

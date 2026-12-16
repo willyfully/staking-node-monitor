@@ -19,7 +19,7 @@ It answers three questions:
 | Consensus client | `/eth/v1/node/syncing`, `/peer_count`, `/version` | API unreachable, syncing, head lagging behind the wall clock, optimistic mode, execution client offline, low peers |
 | Execution client | `eth_syncing`, latest block, `net_peerCount`, `web3_clientVersion` | RPC unreachable, syncing, latest block too old, low peers |
 | All pairs at once | — | **critical** when no healthy consensus (or execution) client is left |
-| Missed attestations | `/eth/v1/beacon/rewards/attestations/{epoch}` | a validator misses N attestations in a row (default 2) and counts as offline. A miss means the attestation was not included in time, as on beaconcha.in; isolated misses only show in the daily report. The alert gives the offline/online counts and lists the offline validators; while it lasts, a message follows for each epoch where more validators go offline; the recovery message gives the full total |
+| Missed attestations | `/eth/v1/beacon/rewards/attestations/{epoch}` | a validator misses N attestations in a row (default 1: alert at the first miss; 2 or more ignores isolated misses, which then only show in the daily report). A miss means the attestation was not included in time, as on beaconcha.in. The alert gives the offline/online counts and lists the offline validators; while it lasts, a message follows for each epoch where more validators go offline; the recovery message, once every validator has attested again (`clean_epochs_to_resolve`), gives the full total and its cost |
 | Effectiveness | `/eth/v1/beacon/rewards/attestations/{epoch}` | used in reports (actual vs ideal head/target/source rewards) |
 | Upcoming duties | proposer duties, sync committee duties | info when a block proposal is assigned (with its expected time) and when a validator is selected for a sync committee (with start and end times) |
 | Block proposals | proposer duties + block headers | **critical** on a missed proposal; info on success with the **reward earned** |
@@ -31,8 +31,8 @@ and machines at that moment, so you can tell at once whether a missed attestatio
 from a client, a validator client or an overloaded machine. When an incident ends you get a recovery message with its duration.
 
 Noise control: a client must fail several checks in a row before an alert (default 2),
-a machine resource 5 checks (about 5 minutes), a validator must miss several attestations
-in a row to count as offline. Critical alerts are repeated every few hours while they last (default 6 h).
+a machine resource 5 checks (about 5 minutes), `missed_epochs_before_alert` can require
+several missed attestations in a row before a validator counts as offline. Critical alerts are repeated every few hours while they last (default 6 h).
 
 ### Block rewards
 

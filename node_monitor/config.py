@@ -38,7 +38,8 @@ class Thresholds:
     cc_min_peers: int = 20
     ec_max_head_age_seconds: int = 60
     ec_min_peers: int = 10
-    missed_epochs_before_alert: int = 2
+    missed_epochs_before_alert: int = 1
+    clean_epochs_to_resolve: int = 1
     reminder_hours: float = 6.0
     retention_days: int = 90  # raw per-minute samples; hourly aggregates and events are kept forever
     host_checks_before_alert: int = 5

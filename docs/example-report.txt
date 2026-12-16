@@ -179,7 +179,7 @@ Machines
   - Clock offset above 100 ms or clock not synchronised
   - Alert after 5 checks in a row (~5 min)
 Validators
-  - Offline after 2 missed attestations in a row; isolated misses are only reported here
+  - Alert as soon as a validator misses an attestation; one message per epoch with newly missing validators; resolved after 1 epoch(s) with every validator attesting
   - Missed block proposal or slashing: critical alert
 Reminders
   - Critical alerts repeated every 6 h while they last

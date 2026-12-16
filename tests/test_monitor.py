@@ -632,6 +632,23 @@ smartmon_device_smart_healthy{disk="/dev/nvme0",type="nvme"} 1
         summary = [m for m in self.rec.msgs if m[1].startswith("Catch-up")][0]
         self.assertIn("rp1: block proposed by validator 101", summary[2])
 
+    def test_key_changes_apply_at_start(self):
+        now = int(time.time())
+        self.mon.check_clients(now)
+        self.mon.tick(now)
+        self.assertEqual(len(self.mon.store.validators("hd")), 1)
+        # config edited: hd now has two keys, rp1 loses one; a restart must apply it at once
+        self.cfg.groups[1] = ValidatorGroup("hd", keys=f"{pk(9)}\n{pk(3)}")
+        self.cfg.groups[0] = ValidatorGroup("rp1", keys=f"{pk(1)}\n{pk(2)}")
+        restarted = Monitor(self.cfg, store=self.mon.store, notifier=self.rec)
+        restarted.tick(now + 60)
+        self.assertEqual(sorted(v["idx"] for v in self.mon.store.validators("hd")), [103, 109])
+        self.assertEqual(sorted(v["idx"] for v in self.mon.store.validators("rp1")), [101, 102])
+        # a group removed from the configuration is dropped
+        self.cfg.groups = self.cfg.groups[:1]
+        Monitor(self.cfg, store=self.mon.store, notifier=self.rec).tick(now + 120)
+        self.assertEqual(self.mon.store.validators("hd"), [])
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

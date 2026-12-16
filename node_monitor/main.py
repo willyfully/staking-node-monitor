@@ -53,6 +53,7 @@ class Monitor:
         self.beacons = {c.name: BeaconClient(c.beacon_url, cfg.request_timeout) for c in cfg.clients}
         self.ecs = {c.name: ExecutionClient(c.execution_url, cfg.request_timeout) for c in cfg.clients}
         self.clock = None
+        self._keys_loaded = False
         self.sync_period = 256
         self.last = {}  # latest check results per client: {"cc": ..., "ec": ...}
         self.host_last = {}
@@ -656,7 +657,9 @@ class Monitor:
         self.check_hosts(now)
         self.check_clients(now)
         if self.clock and self.cfg.groups:
-            self.refresh_validators(now)
+            # at start-up always re-read the keys, so configuration changes apply at once
+            self.refresh_validators(now, force=not self._keys_loaded)
+            self._keys_loaded = self._keys_loaded or self.store.get("validators_refreshed", 0) >= now
             self.check_epochs(now)
             self.backfill_step(now)
             if self.cfg.notify_duties:

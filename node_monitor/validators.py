@@ -113,6 +113,16 @@ def refresh_validators(beacon, store, groups, now=None):
                 if old is not None:  # don't announce the initial import
                     events.append((group.name, pk, idx, old_status, status))
             store.upsert_validator(pk, group.name, idx, status, eff, now)
+        # keys removed from this group's configuration are no longer followed
+        for r in store.validators(group.name):
+            if r["pubkey"] not in pubkeys:
+                store.x("DELETE FROM validators WHERE pubkey=?", (r["pubkey"],))
+                store.add_validator_event(now, group.name, r["pubkey"], r["idx"], r["status"], "removed")
+    # groups removed from the configuration
+    names = {g.name for g in groups}
+    for r in store.validators():
+        if r["grp"] not in names:
+            store.x("DELETE FROM validators WHERE pubkey=?", (r["pubkey"],))
     return events, errors
 
 

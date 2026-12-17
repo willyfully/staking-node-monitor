@@ -175,7 +175,10 @@ class MonitorTest(unittest.TestCase):
         self.assertNotIn("SLASHED", text)
         self.assertIn("rp1: 2 active", text)
         self.assertIn("<table", html)
-        self.assertIn("ALERT THRESHOLDS", text)
+        self.assertIn("Alert thresholds", text)
+        order = [text.index(x) for x in ("VALIDATORS", "CLIENTS", "MACHINES", "EXPLANATIONS",
+                                         "INCIDENTS (last 24h)", "JOURNAL (last 7 days)")]
+        self.assertEqual(order, sorted(order))
         self.assertIn("Missed rewards ETH (attest.)", text)
         self.assertIn("Missed rewards ETH (blocks est.)", text)
         self.assertIn("Missed rewards, all groups: 24h", text)

@@ -487,64 +487,75 @@ def _journal_line(j):
     return f"{_ts(j['ts'])} [{note}]{who} {j['text']}"
 
 
+SYMBOLS_LEGEND = [
+    "⚠ (bold red in the email): above an alert threshold, see Alert thresholds below.",
+    "Trend: last 24h compared with the 7-day value (▲ better, ▼ worse, = stable).",
+]
+
+
 def render_text(d):
-    out = [f"Daily report — {_ts(d['now'])}", ("⚠ " if "critical" in d["headline"] else "") + d["headline"],
-           "⚠ = above an alert threshold", ""]
     width = 34
     header = f"{'':{width}} {'24h':>10} {'7d':>10} {'30d':>10}  trend"
-    out += ["CLIENTS", "=" * len(header)] + CLIENT_LEGEND + [""]
+
+    def rows(builder):
+        return [f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}"
+                + ("  ⚠" if any(flags) else "") for label, vals, trend, flags in builder]
+
+    def title(name):
+        return [name, "=" * len(header)]
+
+    out = [f"Daily report — {_ts(d['now'])}", ("⚠ " if "critical" in d["headline"] else "") + d["headline"]]
+    if d["coverage"] is not None:
+        out.append(f"Monitor coverage (24h): {d['coverage']:.1f}% of expected checks")
+    out += ["⚠ = above an alert threshold (explanations at the end)", ""]
+
+    out += title("VALIDATORS")
+    if d["groups"]:
+        out += [_missed_total_line(d["missed_total"]), ""]
+    for g in d["groups"]:
+        out += [f"{g['name']}: {_counts(g)}", header] + rows(_group_rows(g)) + [""]
+
+    out += title("CLIENTS")
     for c in d["clients"]:
         out.append(c["name"])
         if c["last"] and not c["last"]["ok"]:
-            out.append(f"  NOW FAILING: {c['last']['problems']}")
+            out.append(f"  ⚠ NOW FAILING: {c['last']['problems']}")
         if c["last"] and c["last"]["version"]:
             out.append(f"  {c['last']['version']}")
-        out.append(header)
-        for label, vals, trend, flags in _client_rows(c):
-            out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}"
-                       + ("  ⚠" if any(flags) else ""))
-        out.append("")
+        out += [header] + rows(_client_rows(c)) + [""]
+
     if d["hosts"]:
-        out += ["MACHINES", "=" * len(header)] + HOST_LEGEND + [""]
+        out += title("MACHINES")
         for h in d["hosts"]:
             out.append(f"host {h['name']}")
             if h["inventory"]:
                 out.append(f"  {h['inventory']}")
             out += [f"  {'⚠ ' if _disk_alert(x) else ''}{_disk_line(x)}" for x in h["disks"]]
             out += [f"  {'⚠ ' if _drive_alert(x) else ''}{_drive_line(x)}" for x in h["drives"]]
-            out.append(header)
-            for label, vals, trend, flags in _host_rows(h):
-                out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}"
-                       + ("  ⚠" if any(flags) else ""))
-            out.append("")
-    out += ["VALIDATORS", "=" * len(header)] + VALIDATOR_LEGEND + [""]
-    if d["groups"]:
-        out += [_missed_total_line(d["missed_total"]), ""]
-    for g in d["groups"]:
-        out.append(f"{g['name']}: {_counts(g)}")
-        out.append(header)
-        for label, vals, trend, flags in _group_rows(g):
-            out.append(f"  {label:{width - 2}} {vals[0]:>10} {vals[1]:>10} {vals[2]:>10}  {trend}"
-                       + ("  ⚠" if any(flags) else ""))
-        out.append("")
-    out += ["LAST 24H", "=" * len(header)]
+            out += [header] + rows(_host_rows(h)) + [""]
+
+    out += title("EXPLANATIONS")
+    out += ["Validators"] + [f"  {x}" for x in VALIDATOR_LEGEND]
+    out += ["Clients"] + [f"  {x}" for x in CLIENT_LEGEND]
+    if d["hosts"]:
+        out += ["Machines"] + [f"  {x}" for x in HOST_LEGEND]
+    out += ["Symbols"] + [f"  {x}" for x in SYMBOLS_LEGEND]
+    out += ["", "Alert thresholds"]
+    for name, lines in d["thresholds"]:
+        out.append(f"  {name}")
+        out += [f"    - {line}" for line in lines]
+    out.append("")
+
+    out += title("INCIDENTS (last 24h)")
     if d["incidents"]:
         out += [("⚠ " if i["severity"] == "critical" else "") + _incident_line(i, d["now"])
                 for i in d["incidents"]]
     else:
         out.append("No incidents.")
-    out += ["", "JOURNAL (last 7 days)", "=" * len(header)]
+    out += [""] + title("JOURNAL (last 7 days)")
     out += [_journal_line(j) for j in d["journal"][-60:]] or ["Nothing recorded."]
     if len(d["journal"]) > 60:
         out.append(f"(… {len(d['journal']) - 60} older entries: python3 -m node_monitor --journal 7)")
-    if d["coverage"] is not None:
-        out += ["", f"Monitor coverage (24h): {d['coverage']:.1f}% of expected checks"]
-    out += ["", "Trend: 24h compared with the 7-day value (▲ better, ▼ worse).",
-            "p95: 95th percentile, the value not exceeded 95% of the time.", "",
-            "ALERT THRESHOLDS", "=" * len(header)]
-    for title, lines in d["thresholds"]:
-        out.append(title)
-        out += [f"  - {line}" for line in lines]
     return "\n".join(out)
 
 
@@ -571,21 +582,33 @@ def _table_html(rows):
 
 def render_html(d):
     e = html.escape
+    grey = "color:#5f6368;font-size:13px"
     parts = [f"<div style='font-family:Arial,Helvetica,sans-serif;color:#202124'>"
              f"<h2>Daily report — {_ts(d['now'])}</h2><p style='font-weight:bold"
-             f"{RED if 'critical' in d['headline'] else ''}'>{e(d['headline'])}</p>"
-             "<p style='color:#5f6368;font-size:13px'>Values in <span style='color:#d93025;font-weight:bold'>"
-             "bold red</span> are above an alert threshold.</p><h3>Clients</h3>"
-             + _legend_html(CLIENT_LEGEND)]
+             f"{RED if 'critical' in d['headline'] else ''}'>{e(d['headline'])}</p>"]
+    if d["coverage"] is not None:
+        parts.append(f"<p style='{grey}'>Monitor coverage (24h): {d['coverage']:.1f}% of expected checks.</p>")
+    parts.append(f"<p style='{grey}'>Values in <span style='color:#d93025;font-weight:bold'>bold red</span> "
+                 "are above an alert threshold (explanations at the end).</p>")
+
+    parts.append("<h3>Validators</h3>")
+    if d["groups"]:
+        parts.append(f"<p><b>{e(_missed_total_line(d['missed_total']))}</b></p>")
+    for g in d["groups"]:
+        parts.append(f"<b>{e(g['name'])}</b>: {e(_counts(g))}")
+        parts.append(_table_html(_group_rows(g)))
+
+    parts.append("<h3>Clients</h3>")
     for c in d["clients"]:
         parts.append(f"<b>{e(c['name'])}</b>")
         if c["last"] and c["last"]["version"]:
             parts.append(f" <span style='color:#5f6368'>{e(c['last']['version'])}</span>")
         if c["last"] and not c["last"]["ok"]:
-            parts.append(f"<br><span style='color:#d93025'>Now failing: {e(c['last']['problems'])}</span>")
+            parts.append(f"<br><span style='{RED[1:]}'>Now failing: {e(c['last']['problems'])}</span>")
         parts.append(_table_html(_client_rows(c)))
+
     if d["hosts"]:
-        parts.append("<h3>Machines</h3>" + _legend_html(HOST_LEGEND))
+        parts.append("<h3>Machines</h3>")
         for h in d["hosts"]:
             parts.append(f"<b>host {e(h['name'])}</b>")
             if h["inventory"]:
@@ -596,29 +619,26 @@ def render_html(d):
                 parts.append("<ul style='margin:4px 0'>" + "".join(
                     f"<li style='{RED[1:] if alert else ''}'>{e(x)}</li>" for x, alert in lines) + "</ul>")
             parts.append(_table_html(_host_rows(h)))
-    parts.append("<h3>Validators</h3>" + _legend_html(VALIDATOR_LEGEND))
-    if d["groups"]:
-        parts.append(f"<p><b>{e(_missed_total_line(d['missed_total']))}</b></p>")
-    for g in d["groups"]:
-        parts.append(f"<b>{e(g['name'])}</b>: {e(_counts(g))}")
-        parts.append(_table_html(_group_rows(g)))
-    parts.append("<h3>Last 24h</h3><ul>")
+
+    parts.append("<h3>Explanations</h3>")
+    legends = [("Validators", VALIDATOR_LEGEND), ("Clients", CLIENT_LEGEND)]
+    if d["hosts"]:
+        legends.append(("Machines", HOST_LEGEND))
+    legends.append(("Symbols", SYMBOLS_LEGEND))
+    for name, lines in legends:
+        parts.append(f"<p style='{grey};margin:4px 0'><b>{e(name)}.</b> {e(' '.join(lines))}</p>")
+    parts.append("<p style='margin:12px 0 4px 0'><b>Alert thresholds</b></p>")
+    for name, lines in d["thresholds"]:
+        parts.append(f"<span style='{grey}'><b>{e(name)}</b></span><ul style='margin:2px 0 8px 0;{grey}'>"
+                     + "".join(f"<li>{e(line)}</li>" for line in lines) + "</ul>")
+
+    parts.append("<h3>Incidents (last 24h)</h3><ul>")
     if d["incidents"]:
         parts += [f"<li style='{RED[1:] if i['severity'] == 'critical' else ('font-weight:bold' if i['closed'] is None else '')}'>"
                   f"{e(_incident_line(i, d['now']))}</li>" for i in d["incidents"]]
     else:
         parts.append("<li>No incidents.</li>")
     parts.append("</ul><h3>Journal (last 7 days)</h3><ul>")
-    entries = d["journal"][-60:]
-    parts += [f"<li>{e(_journal_line(j))}</li>" for j in entries] or ["<li>Nothing recorded.</li>"]
-    parts.append("</ul>")
-    if d["coverage"] is not None:
-        parts.append(f"<p style='color:#5f6368'>Monitor coverage (24h): {d['coverage']:.1f}% of expected "
-                     "checks. Trend: 24h compared with the 7-day value. p95: 95th percentile, the value "
-                     "not exceeded 95% of the time.</p>")
-    parts.append("<h3>Alert thresholds</h3>")
-    for title, lines in d["thresholds"]:
-        parts.append(f"<b>{e(title)}</b><ul style='margin:4px 0 10px 0;color:#3c4043'>"
-                     + "".join(f"<li>{e(line)}</li>" for line in lines) + "</ul>")
-    parts.append("</div>")
+    parts += [f"<li>{e(_journal_line(j))}</li>" for j in d["journal"][-60:]] or ["<li>Nothing recorded.</li>"]
+    parts.append("</ul></div>")
     return "".join(parts)

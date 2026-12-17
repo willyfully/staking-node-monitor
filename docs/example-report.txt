@@ -2,14 +2,48 @@ Example report: generic names and synthetic figures (30 days of history), render
 
 Daily report — 2026-12-14 07:00 UTC
 All good: no open incidents
-⚠ = above an alert threshold
+Monitor coverage (24h): 100.0% of expected checks
+⚠ = above an alert threshold (explanations at the end)
+
+VALIDATORS
+==========================================================================
+Missed rewards, all groups: 24h 0.00505 · 7d 0.03291 · 30d 0.22551 ETH
+
+rocketpool-1: 24 active, 4 exited
+                                          24h         7d        30d  trend
+  Attestation rate %                    99.39      99.40      99.38  =
+  Missed attestations                      33        226       1001  
+  Effectiveness %                       95.41      95.46      95.43  =
+  Attestation rewards ETH             0.04693    0.32997    1.41429  
+  Blocks (proposed / missed)            1 / 0      2 / 0      5 / 1    ⚠
+  Block rewards ETH                   0.08937    0.15591    0.41250  
+  Missed rewards ETH (attest.)        0.00226    0.01568    0.06779  =
+  Missed rewards ETH (blocks est.)    0.00000    0.00000    0.08363  
+
+rocketpool-2: 18 active, 6 exited
+                                          24h         7d        30d  trend
+  Attestation rate %                    98.59      99.10      99.05  ▼  ⚠
+  Missed attestations                      57        256       1154  
+  Effectiveness %                       94.08      94.93      94.86  ▼
+  Attestation rewards ETH             0.03471    0.24610    1.05439  
+  Blocks (proposed / missed)            0 / 0      1 / 0      4 / 0  
+  Block rewards ETH                   0.00000    0.13329    0.36635  
+  Missed rewards ETH (attest.)        0.00218    0.01314    0.05717  ▼
+  Missed rewards ETH (blocks est.)    0.00000    0.00000    0.00000  
+
+hyperdrive: 6 active, 2 exited
+                                          24h         7d        30d  trend
+  Attestation rate %                    99.18      99.28      99.39  ▼
+  Missed attestations                      11         68        247  
+  Effectiveness %                       95.01      95.26      95.43  ▼
+  Attestation rewards ETH             0.01168    0.08231    0.35361  
+  Blocks (proposed / missed)            0 / 0      0 / 0      1 / 0  
+  Block rewards ETH                   0.00000    0.00000    0.05748  
+  Missed rewards ETH (attest.)        0.00061    0.00410    0.01691  =
+  Missed rewards ETH (blocks est.)    0.00000    0.00000    0.00000  
 
 CLIENTS
 ==========================================================================
-Availability: share of checks with no problem. Head lag: slots between the clock and the
-consensus client's head. Head age: age of the latest block seen by the execution client.
-avg = average, p95 = value not exceeded 95% of the time, min = lowest value.
-
 node-a (primary) Execution
   Nethermind/v1.31.4
                                           24h         7d        30d  trend
@@ -48,10 +82,6 @@ node-b (fallback) Consensus
 
 MACHINES
 ==========================================================================
-CPU: share of CPU time busy. iowait: share of CPU time waiting for the disks.
-Disk I/O busy: share of time the busiest disk is working. Disk temp: hottest disk.
-avg = average, p95 = value not exceeded 95% of the time, max = highest value.
-
 host node-a
   Debian GNU/Linux 12 (bookworm) · kernel 6.1.0-28-amd64 · 16 CPUs · 64 GiB RAM · ASUS NUC 14 Pro · BIOS 0049 (05/14/2025)
   Disk (system, /): 59% used, 1650 of 4000 GB free, growth +3.1 GB/day over 7 days, full in ~532 days
@@ -101,48 +131,44 @@ host node-b
   Exporter reachable %                 100.00     100.00     100.00  
   Incidents                                 0          1          1  
 
-VALIDATORS
+EXPLANATIONS
 ==========================================================================
-Attestation rate: share of attestations included in time. Effectiveness: rewards earned
-compared with the maximum possible. Rewards are in ETH. Missed rewards: attestation rewards
-not earned (including penalties), and missed blocks valued at your average block reward.
+Validators
+  Attestation rate: share of attestations included in time. Effectiveness: rewards earned
+  compared with the maximum possible. Rewards are in ETH. Missed rewards: attestation rewards
+  not earned (including penalties), and missed blocks valued at your average block reward.
+Clients
+  Availability: share of checks with no problem. Head lag: slots between the clock and the
+  consensus client's head. Head age: age of the latest block seen by the execution client.
+  avg = average, p95 = value not exceeded 95% of the time, min = lowest value.
+Machines
+  CPU: share of CPU time busy. iowait: share of CPU time waiting for the disks.
+  Disk I/O busy: share of time the busiest disk is working. Disk temp: hottest disk.
+  avg = average, p95 = value not exceeded 95% of the time, max = highest value.
+Symbols
+  ⚠ (bold red in the email): above an alert threshold, see Alert thresholds below.
+  Trend: last 24h compared with the 7-day value (▲ better, ▼ worse, = stable).
 
-Missed rewards, all groups: 24h 0.00505 · 7d 0.03291 · 30d 0.22551 ETH
+Alert thresholds
+  Clients
+    - Consensus: head more than 3 slots behind, fewer than 20 peers, syncing, optimistic or execution client offline
+    - Execution: latest block older than 60s, fewer than 10 peers, or syncing
+    - Alert after 2 failed checks in a row (~2 min)
+  Machines
+    - Disk space: warning at 85%, critical at 95%
+    - Memory above 90%, swap above 50%
+    - CPU iowait above 30%, disk I/O busy above 90%, load above 2 per CPU
+    - CPU above 85°C, disk above 70°C
+    - Drive worn above 80%, spare blocks below 10%, NVMe critical warning, new media errors; failed SMART health check: critical
+    - Clock offset above 100 ms or clock not synchronised
+    - Alert after 5 checks in a row (~5 min)
+  Validators
+    - Alert as soon as a validator misses an attestation; one message per epoch with newly missing validators; resolved after 1 epoch(s) with every validator attesting
+    - Missed block proposal or slashing: critical alert
+  Reminders
+    - Critical alerts repeated every 6 h while they last
 
-rocketpool-1: 24 active, 4 exited
-                                          24h         7d        30d  trend
-  Attestation rate %                    99.39      99.40      99.38  =
-  Missed attestations                      33        226       1001  
-  Effectiveness %                       95.41      95.46      95.43  =
-  Attestation rewards ETH             0.04693    0.32997    1.41429  
-  Blocks (proposed / missed)            1 / 0      2 / 0      5 / 1    ⚠
-  Block rewards ETH                   0.08937    0.15591    0.41250  
-  Missed rewards ETH (attest.)        0.00226    0.01568    0.06779  =
-  Missed rewards ETH (blocks est.)    0.00000    0.00000    0.08363  
-
-rocketpool-2: 18 active, 6 exited
-                                          24h         7d        30d  trend
-  Attestation rate %                    98.59      99.10      99.05  ▼  ⚠
-  Missed attestations                      57        256       1154  
-  Effectiveness %                       94.08      94.93      94.86  ▼
-  Attestation rewards ETH             0.03471    0.24610    1.05439  
-  Blocks (proposed / missed)            0 / 0      1 / 0      4 / 0  
-  Block rewards ETH                   0.00000    0.13329    0.36635  
-  Missed rewards ETH (attest.)        0.00218    0.01314    0.05717  ▼
-  Missed rewards ETH (blocks est.)    0.00000    0.00000    0.00000  
-
-hyperdrive: 6 active, 2 exited
-                                          24h         7d        30d  trend
-  Attestation rate %                    99.18      99.28      99.39  ▼
-  Missed attestations                      11         68        247  
-  Effectiveness %                       95.01      95.26      95.43  ▼
-  Attestation rewards ETH             0.01168    0.08231    0.35361  
-  Blocks (proposed / missed)            0 / 0      0 / 0      1 / 0  
-  Block rewards ETH                   0.00000    0.00000    0.05748  
-  Missed rewards ETH (attest.)        0.00061    0.00410    0.01691  =
-  Missed rewards ETH (blocks est.)    0.00000    0.00000    0.00000  
-
-LAST 24H
+INCIDENTS (last 24h)
 ==========================================================================
 2026-12-13 17:00 UTC [warning] host node-a: disk nvme0 temperature 72°C (lasted 25 min)
 2026-12-13 22:00 UTC [warning] node-b (fallback) consensus client: head is 5 slots behind (max 3) (lasted 4 min)
@@ -158,28 +184,3 @@ JOURNAL (last 7 days)
 2026-12-12 08:56 UTC [config] node-a: config rocketpool:mevBoost.relays: flashbots, ultrasound → flashbots, ultrasound, titan
 2026-12-12 08:56 UTC [config] node-a: container rocketpool_mev-boost: flashbots/mev-boost:1.8 → flashbots/mev-boost:1.9
 2026-12-14 02:00 UTC [validator] rocketpool-2: validator 200017: active_exiting → exited_unslashed
-
-Monitor coverage (24h): 100.0% of expected checks
-
-Trend: 24h compared with the 7-day value (▲ better, ▼ worse).
-p95: 95th percentile, the value not exceeded 95% of the time.
-
-ALERT THRESHOLDS
-==========================================================================
-Clients
-  - Consensus: head more than 3 slots behind, fewer than 20 peers, syncing, optimistic or execution client offline
-  - Execution: latest block older than 60s, fewer than 10 peers, or syncing
-  - Alert after 2 failed checks in a row (~2 min)
-Machines
-  - Disk space: warning at 85%, critical at 95%
-  - Memory above 90%, swap above 50%
-  - CPU iowait above 30%, disk I/O busy above 90%, load above 2 per CPU
-  - CPU above 85°C, disk above 70°C
-  - Drive worn above 80%, spare blocks below 10%, NVMe critical warning, new media errors; failed SMART health check: critical
-  - Clock offset above 100 ms or clock not synchronised
-  - Alert after 5 checks in a row (~5 min)
-Validators
-  - Alert as soon as a validator misses an attestation; one message per epoch with newly missing validators; resolved after 1 epoch(s) with every validator attesting
-  - Missed block proposal or slashing: critical alert
-Reminders
-  - Critical alerts repeated every 6 h while they last

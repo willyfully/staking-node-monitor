@@ -22,26 +22,36 @@ class Notifier:
         self.discord = cfg.discord
         self.host = socket.gethostname()
 
-    def send(self, level, title, text, html=None, is_report=False):
-        """level: critical | warning | info | resolved | report."""
+    def send(self, level, title, text, html=None, is_report=False, attachments=None):
+        """level: critical | warning | info | resolved | report.
+        attachments: [(filename, text)] sent as files (email and Discord)."""
         log.info("Notify [%s] %s\n%s", level, title, text)
         # "resolved" messages go wherever the alert they close could have gone.
         lvl = "warning" if level == "resolved" else level
         subject = f"{ICONS.get(level, '')} {title}".strip()
         if self.email.enabled and (self.email.daily_report if is_report else lvl in self.email.levels):
-            self._email(subject, text, html)
+            self._email(subject, text, html, attachments or [])
         if self.discord.enabled and (self.discord.daily_report if is_report else lvl in self.discord.levels):
-            self._discord(level, subject, text)
+            self._discord(level, subject, text, attachments or [])
 
-    def _email(self, subject, text, html):
+    def _email(self, subject, text, html, attachments=()):
         try:
-            msg = MIMEMultipart("alternative")
+            body = MIMEMultipart("alternative")
+            body.attach(MIMEText(text, "plain", "utf-8"))
+            if html:
+                body.attach(MIMEText(html, "html", "utf-8"))
+            if attachments:
+                msg = MIMEMultipart("mixed")
+                msg.attach(body)
+                for name, content in attachments:
+                    part = MIMEText(content, "plain", "utf-8")
+                    part.add_header("Content-Disposition", "attachment", filename=name)
+                    msg.attach(part)
+            else:
+                msg = body
             msg["From"] = self.email.sender
             msg["To"] = ", ".join(self.email.recipients)
             msg["Subject"] = f"[{self.host}] {subject}"
-            msg.attach(MIMEText(text, "plain", "utf-8"))
-            if html:
-                msg.attach(MIMEText(html, "html", "utf-8"))
             if self.email.security == "ssl":
                 smtp = smtplib.SMTP_SSL(self.email.smtp_server, self.email.smtp_port, timeout=30)
             else:
@@ -60,7 +70,7 @@ class Notifier:
                 hint = " (check username/password; Gmail and others need an app password)"
             log.error("Email failed: %s: %s%s", type(e).__name__, e, hint)
 
-    def _discord(self, level, subject, text):
+    def _discord(self, level, subject, text, attachments=()):
         mention = self.discord.critical_mention if level == "critical" else ""
         chunks = _split(text, DISCORD_LIMIT)
         for i, chunk in enumerate(chunks):
@@ -79,6 +89,14 @@ class Notifier:
                     log.error("Discord failed: HTTP %s %s", r.status_code, r.text[:200])
             except requests.RequestException as e:
                 log.error("Discord failed: %s", e)
+        for name, content in attachments:
+            try:
+                r = requests.post(self.discord.webhook_url, timeout=30,
+                                  files={"files[0]": (name, content.encode("utf-8"), "text/plain")})
+                if r.status_code >= 300:
+                    log.error("Discord attachment failed: HTTP %s %s", r.status_code, r.text[:200])
+            except requests.RequestException as e:
+                log.error("Discord attachment failed: %s", e)
 
 
 def _split(text, limit):

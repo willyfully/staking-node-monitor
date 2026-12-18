@@ -84,7 +84,9 @@ The **journal** records what changes, automatically:
   python3 -m node_monitor -c config.ini --journal 30     # print the last 30 days
   ```
 
-The daily report shows each machine's inventory and the journal of the last 7 days.
+The daily report shows each machine's inventory, its containers and their versions, and the
+journal of the last 7 days; the full configuration of every machine (all settings, secrets
+masked) is attached as `configuration-YYYY-MM-DD.txt` (`attach_configuration`).
 
 ## Daily report
 

@@ -219,7 +219,10 @@ def build_report(store, cfg, now=None):
         line = inventory_line(inv)
         if h.container_of:
             line = f"container on {h.container_of}" + (f" · {line}" if line else "")
-        hosts_table.append({"name": h.name, "stats": stats, "disks": disk_forecast(store, h.name, now),
+        containers = sorted((k[len("container "):], v) for k, v in inv.items() if k.startswith("container "))
+        settings = sum(1 for k in inv if k.startswith("config "))
+        hosts_table.append({"containers": containers, "settings": settings,
+                            "name": h.name, "stats": stats, "disks": disk_forecast(store, h.name, now),
                             "inventory": line, "drives": drive_health(store, h.name, now)})
 
     missed_total = {w: 0.0 for w, _ in WINDOWS}
@@ -493,6 +496,36 @@ def _missed_total_line(totals):
             " · ".join(f"{w} {totals[w]:.5f}" for w, _ in WINDOWS) + " ETH")
 
 
+def configuration_text(store, cfg, now=None):
+    """Full configuration of every machine (inventory, client settings with secrets already
+    masked by the collector, containers) as plain text, for the report's attachment."""
+    now = now or int(time.time())
+    lines = [f"Configuration — {timeutil.fmt(now)}",
+             "Secrets (passwords, keys, tokens, webhooks) are never collected: shown as <set>/<empty>.", ""]
+    for h in cfg.hosts:
+        inv = store.get(f"inventory:{h.name}") or {}
+        if not inv:
+            continue
+        lines += [f"=== host {h.name}" + (f" (container on {h.container_of})" if h.container_of else ""), ""]
+        machine = {k: v for k, v in inv.items() if not k.startswith(("config ", "container "))}
+        if machine:
+            lines.append("[machine]")
+            lines += [f"{k} = {v}" for k, v in sorted(machine.items())] + [""]
+        containers = {k[len("container "):]: v for k, v in inv.items() if k.startswith("container ")}
+        if containers:
+            lines.append("[containers]")
+            lines += [f"{k} = {v}" for k, v in sorted(containers.items())] + [""]
+        sources = {}
+        for k, v in inv.items():
+            if k.startswith("config "):
+                source, _, key = k[len("config "):].partition(":")
+                sources.setdefault(source, {})[key] = v
+        for source in sorted(sources):
+            lines.append(f"[{source}]")
+            lines += [f"{k} = {v}" for k, v in sorted(sources[source].items())] + [""]
+    return "\n".join(lines) + "\n"
+
+
 def collapse_journal(entries, keep=4):
     """Many configuration changes recorded at once (a client stack upgrade) become one line
     with a few examples; `--journal` prints them all."""
@@ -569,6 +602,15 @@ def render_text(d):
             out += [f"  {'⚠ ' if _disk_alert(x) else ''}{_disk_line(x)}" for x in h["disks"]]
             out += [f"  {'⚠ ' if _drive_alert(x) else ''}{_drive_line(x)}" for x in h["drives"]]
             out += [header] + rows(_host_rows(h)) + [""]
+
+    configured = [h for h in d["hosts"] if h["containers"] or h["settings"]]
+    if configured:
+        out += title("CONFIGURATION")
+        for h in configured:
+            out.append(f"host {h['name']}: {h['settings']} settings, {len(h['containers'])} containers"
+                       " (full configuration attached)")
+            out += [f"  {name}: {image}" for name, image in h["containers"]]
+        out.append("")
 
     out += title("EXPLANATIONS")
     out += ["Validators"] + [f"  {x}" for x in VALIDATOR_LEGEND]
@@ -655,6 +697,15 @@ def render_html(d):
                 parts.append("<ul style='margin:4px 0'>" + "".join(
                     f"<li style='{RED[1:] if alert else ''}'>{e(x)}</li>" for x, alert in lines) + "</ul>")
             parts.append(_table_html(_host_rows(h)))
+
+    configured = [h for h in d["hosts"] if h["containers"] or h["settings"]]
+    if configured:
+        parts.append("<h3>Configuration</h3>")
+        for h in configured:
+            parts.append(f"<b>host {e(h['name'])}</b> <span style='color:#5f6368'>{h['settings']} settings, "
+                         f"{len(h['containers'])} containers (full configuration attached)</span>"
+                         "<ul style='margin:4px 0 12px 0;font-size:13px'>"
+                         + "".join(f"<li>{e(n)}: {e(i)}</li>" for n, i in h["containers"]) + "</ul>")
 
     parts.append("<h3>Explanations</h3>")
     legends = [("Validators", VALIDATOR_LEGEND), ("Clients", CLIENT_LEGEND)]

@@ -16,7 +16,7 @@ from .config import load_config
 from . import hosts as hostmon
 from .incidents import IncidentTracker
 from .notify import Notifier
-from .report import build_report
+from .report import build_report, configuration_text
 from .store import Store
 from .incidents import fmt_duration
 from .rollup import rollup
@@ -41,7 +41,7 @@ def summarize_inventory(inv):
 
 
 class LogNotifier:
-    def send(self, level, title, text, html=None, is_report=False):
+    def send(self, level, title, text, html=None, is_report=False, attachments=None):
         log.info("[%s] %s\n%s", level, title, text)
 
 
@@ -648,7 +648,11 @@ class Monitor:
     def send_report(self, now=None):
         text, html = build_report(self.store, self.cfg, now)
         date = timeutil.fmt(now or time.time(), "%Y-%m-%d")
-        self.notifier.send("report", f"Daily node report {date}", text, html, is_report=True)
+        attachments = []
+        if self.cfg.attach_configuration:
+            attachments.append((f"configuration-{date}.txt", configuration_text(self.store, self.cfg, now)))
+        self.notifier.send("report", f"Daily node report {date}", text, html, is_report=True,
+                           attachments=attachments)
 
     # ---------- loop ----------
     def heartbeat(self):

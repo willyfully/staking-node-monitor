@@ -21,8 +21,9 @@ class Recorder:
     def __init__(self):
         self.msgs = []
 
-    def send(self, level, title, text, html=None, is_report=False):
+    def send(self, level, title, text, html=None, is_report=False, attachments=None):
         self.msgs.append((level, title, text, html))
+        self.attachments = attachments
 
     def levels(self):
         return [m[0] for m in self.msgs]
@@ -688,6 +689,60 @@ smartmon_device_smart_healthy{disk="/dev/nvme0",type="nvme"} 1
         self.rec.clear()
         self.mon.track_inventory("vc", {"container a": "img:1.0@sha256:" + "ab" * 32}, now + 60)
         self.assertEqual(self.rec.msgs, [])
+
+    def test_configuration_in_report_and_attachment(self):
+        from node_monitor.report import configuration_text
+        now = int(time.time())
+        self.mon.check_hosts(now)
+        self.mon.send_report(now + 60)
+        text = self.rec.msgs[-1][2]
+        self.assertIn("CONFIGURATION", text)
+        self.assertIn("rocketpool_eth1: nethermind/nethermind:1.31.4", text)
+        name, content = self.rec.attachments[0]
+        self.assertTrue(name.startswith("configuration-") and name.endswith(".txt"))
+        self.assertIn("[rocketpool]\nalertmanager.discordWebhookURL = <set>\nroot.executionClient = nethermind",
+                      content)
+        self.assertIn("[machine]", content)
+        self.assertNotIn("S7XX", configuration_text(self.mon.store, self.cfg))   # no serial numbers
+
+    def test_email_with_attachment(self):
+        import smtplib
+        from node_monitor.config import EmailConfig
+        from node_monitor.notify import Notifier
+        sent = []
+
+        class FakeSMTP:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def starttls(self):
+                pass
+
+            def login(self, *a):
+                pass
+
+            def send_message(self, msg):
+                sent.append(msg)
+        original = smtplib.SMTP
+        smtplib.SMTP = FakeSMTP
+        try:
+            self.cfg.email = EmailConfig(enabled=True, smtp_server="x", sender="a@b", recipients=["c@d"])
+            Notifier(self.cfg).send("report", "Daily", "text", "<p>html</p>", is_report=True,
+                                    attachments=[("configuration-2026-12-18.txt", "a = 1\n")])
+        finally:
+            smtplib.SMTP = original
+        msg = sent[0]
+        self.assertEqual(msg.get_content_type(), "multipart/mixed")
+        files = [p.get_filename() for p in msg.walk() if p.get_filename()]
+        self.assertEqual(files, ["configuration-2026-12-18.txt"])
+        types = [p.get_content_type() for p in msg.walk()]
+        self.assertIn("text/html", types)
 
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))

@@ -94,6 +94,7 @@ class Config:
     request_timeout: int = 10
     notify_proposals: bool = True
     notify_duties: bool = True
+    attach_configuration: bool = True
     backfill_max_hours: float = 24.0
     backfill_epochs_per_check: int = 10
     thresholds: Thresholds = field(default_factory=Thresholds)
@@ -154,6 +155,7 @@ def load_config(path):
         cfg.request_timeout = g.getint("request_timeout", cfg.request_timeout)
         cfg.notify_proposals = g.getboolean("notify_proposals", cfg.notify_proposals)
         cfg.notify_duties = g.getboolean("notify_duties", cfg.notify_duties)
+        cfg.attach_configuration = g.getboolean("attach_configuration", cfg.attach_configuration)
         cfg.backfill_max_hours = g.getfloat("backfill_max_hours", cfg.backfill_max_hours)
         cfg.backfill_epochs_per_check = g.getint("backfill_epochs_per_check", cfg.backfill_epochs_per_check)
 

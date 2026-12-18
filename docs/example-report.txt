@@ -86,8 +86,8 @@ host node-a
   Debian GNU/Linux 12 (bookworm) · kernel 6.1.0-28-amd64 · 16 CPUs · 64 GiB RAM · ASUS NUC 14 Pro · BIOS 0049 (05/14/2025)
   Disk (system, /): 59% used, 1650 of 4000 GB free, growth +3.1 GB/day over 7 days, full in ~532 days
   Disk /data: 36% used, 5100 of 8000 GB free, growth +0.8 GB/day over 7 days, full in more than 10 years
-  Drive nvme0 (Samsung SSD 990 PRO 4TB): wear 4% (+0.3 pts in 30 days), spare 100%, 0 media errors, 6 210 h powered on, 98 TB written
-  Drive nvme1 (WD_BLACK SN850X 8000GB): wear 2% (+0.2 pts in 30 days), spare 100%, 0 media errors, 3 020 h powered on, 42 TB written
+  Drive nvme0 (Samsung SSD 990 PRO 4TB): wear 4% (+0 pt since 2026-11-14), spare 100%, 0 media errors, 6 210 h powered on, 98 TB written
+  Drive nvme1 (WD_BLACK SN850X 8000GB): wear 2% (+0 pt since 2026-11-14), spare 100%, 0 media errors, 3 020 h powered on, 42 TB written
                                           24h         7d        30d  trend
   CPU % (avg / p95)                   22 / 30    22 / 30    22 / 30  =
   iowait % (avg / p95)                  3 / 5      3 / 5      3 / 5  =
@@ -118,7 +118,7 @@ host validators
 host node-b
   Ubuntu 22.04.5 LTS · kernel 5.15.0-130-generic · 8 CPUs · 32 GiB RAM · Intel NUC12WSHi7 · BIOS WSADL357.0088 (08/27/2024)
   Disk (system, /): 69% used, 610 of 2000 GB free, growth +2.4 GB/day over 7 days, full in ~254 days
-  Drive nvme0 (Samsung SSD 980 PRO 2TB): wear 23% (+0.9 pts in 30 days), spare 100%, 0 media errors, 19 870 h powered on, 612 TB written
+  Drive nvme0 (Samsung SSD 980 PRO 2TB): wear 23% (+1 pt since 2026-11-14), spare 100%, 0 media errors, 19 870 h powered on, 612 TB written
                                           24h         7d        30d  trend
   CPU % (avg / p95)                   14 / 20    14 / 19    14 / 19  =
   iowait % (avg / p95)                  4 / 7      4 / 7      4 / 7  =

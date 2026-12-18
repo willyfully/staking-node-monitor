@@ -652,6 +652,25 @@ smartmon_device_smart_healthy{disk="/dev/nvme0",type="nvme"} 1
         Monitor(self.cfg, store=self.mon.store, notifier=self.rec).tick(now + 120)
         self.assertEqual(self.mon.store.validators("hd"), [])
 
+    def test_drive_line_since_and_stable_errors(self):
+        from node_monitor import report
+        store = self.mon.store
+        now = int(time.time())
+        base = {"model": "X", "wear_pct": 43.0, "spare_pct": 98.0, "media_errors": 13, "power_on_hours": 1,
+                "written_tb": 1.0, "critical_warning": 0}
+        store.add_disk_health(now - 4 * 86400, "jb", "nvme0", base)
+        store.add_disk_health(now - 3600, "jb", "nvme0", {**base, "wear_pct": 44.0})
+        report._TH["th"] = self.cfg.thresholds
+        d = report.drive_health(store, "jb", now)[0]
+        line = report._drive_line(d)
+        self.assertIn("wear 44% (+1 pt since", line)
+        self.assertIn("13 media errors,", line)
+        self.assertFalse(report._drive_alert(d))           # 13 errors but none new: not red
+        store.add_disk_health(now - 60, "jb", "nvme0", {**base, "wear_pct": 44.0, "media_errors": 15})
+        d = report.drive_health(store, "jb", now)[0]
+        self.assertIn("15 media errors, +2 since", report._drive_line(d))
+        self.assertTrue(report._drive_alert(d))
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

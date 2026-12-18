@@ -142,10 +142,16 @@ def drive_health(store, host, now):
         disk = row["disk"]
         last = store.q("SELECT * FROM disk_health WHERE host=? AND disk=? AND ts<=? ORDER BY ts DESC LIMIT 1",
                        (host, disk, now))[0]
-        old = store.q("SELECT wear_pct FROM disk_health WHERE host=? AND disk=? AND ts>=? AND wear_pct IS NOT NULL "
+        old = store.q("SELECT ts, wear_pct, media_errors FROM disk_health WHERE host=? AND disk=? AND ts>=? "
                       "ORDER BY ts LIMIT 1", (host, disk, now - 30 * 86400))
         d = dict(last)
-        d["wear_delta"] = (d["wear_pct"] - old[0]["wear_pct"]) if old and d["wear_pct"] is not None else None
+        d["wear_delta"] = d["since"] = d["media_delta"] = None
+        if old and last["ts"] - old[0]["ts"] >= 86400:  # compare over at least one day of history
+            d["since"] = old[0]["ts"]
+            if d["wear_pct"] is not None and old[0]["wear_pct"] is not None:
+                d["wear_delta"] = d["wear_pct"] - old[0]["wear_pct"]
+            if d["media_errors"] is not None and old[0]["media_errors"] is not None:
+                d["media_delta"] = d["media_errors"] - old[0]["media_errors"]
         out.append(d)
     return out
 
@@ -155,12 +161,15 @@ def _drive_line(d):
     if d["healthy"] is not None:
         parts.append("SMART OK" if d["healthy"] else "SMART FAILED")
     if d["wear_pct"] is not None:
-        delta = f" (+{d['wear_delta']:.1f} pts in 30 days)" if d.get("wear_delta") else ""
+        delta = ""
+        if d.get("since") is not None and d.get("wear_delta") is not None:
+            delta = f" ({d['wear_delta']:+.0f} pt since {timeutil.fmt(d['since'], '%Y-%m-%d')})"
         parts.append(f"wear {d['wear_pct']:.0f}%{delta}")
     if d["spare_pct"] is not None:
         parts.append(f"spare {d['spare_pct']:.0f}%")
     if d["media_errors"] is not None:
-        parts.append(f"{d['media_errors']} media errors")
+        new = f", +{d['media_delta']} since {timeutil.fmt(d['since'], '%Y-%m-%d')}" if d.get("media_delta") else ""
+        parts.append(f"{d['media_errors']} media errors{new}")
     if d["power_on_hours"] is not None:
         parts.append(f"{d['power_on_hours']:,} h powered on".replace(",", " "))
     if d["written_tb"] is not None:
@@ -443,7 +452,8 @@ def _drive_alert(d):
     return bool((d["healthy"] is not None and not d["healthy"])
                 or (d["wear_pct"] or 0) >= th.disk_wear_warning_pct
                 or (d["spare_pct"] is not None and d["spare_pct"] < 10)
-                or (d["media_errors"] or 0) > 0 or (d.get("critical_warning") or 0) > 0)
+                or (d.get("media_delta") or 0) > 0       # new media errors in the last 30 days
+                or (d.get("critical_warning") or 0) > 0)
 
 
 def _disk_line(d):

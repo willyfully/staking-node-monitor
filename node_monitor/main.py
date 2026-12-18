@@ -1,6 +1,7 @@
 """Main loop and command line entry point."""
 
 import argparse
+import re
 import logging
 import sys
 import time
@@ -27,6 +28,9 @@ log = logging.getLogger("node_monitor")
 
 VALIDATOR_REFRESH_SECONDS = 6 * 3600
 EPOCH_CHECK_FROM_SLOT = 16  # check epoch N-1 once half of epoch N has passed
+
+
+DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}")
 
 
 def summarize_inventory(inv):
@@ -240,8 +244,11 @@ class Monitor:
 
     def track_inventory(self, host, inv, now):
         """Journal (and announce) any change of the machine or client configuration."""
+        inv = {k: DIGEST_RE.sub("", v) for k, v in inv.items()}  # an image digest alone is not a change
         key = f"inventory:{host}"
         old = self.store.get(key)
+        if old is not None:
+            old = {k: DIGEST_RE.sub("", v) for k, v in old.items()}
         self.store.set(key, inv)
         if old is None:
             if inv:

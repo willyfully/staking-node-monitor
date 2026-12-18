@@ -33,6 +33,7 @@ import time
 SECRET_KEY_RE = re.compile(r"pass|secret|token|api_?key|priv|mnemonic|webhook|jwt|credential|auth|seed|"
                            r"(^|[._])key$", re.I)
 URL_CREDENTIALS_RE = re.compile(r"(\w+://)[^/@\s]+@")
+DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}")  # image digests: noise next to the tag
 DEFAULT_OUT = "/var/lib/prometheus/node-exporter/staking_config.prom"
 
 
@@ -78,7 +79,7 @@ def _scalar(value):
 def redact(key, value):
     if SECRET_KEY_RE.search(key.split(".")[-1]):
         return "<set>" if value else "<empty>"
-    return URL_CREDENTIALS_RE.sub(r"\1<credentials>@", value)
+    return DIGEST_RE.sub("", URL_CREDENTIALS_RE.sub(r"\1<credentials>@", value))
 
 
 def _esc(value):

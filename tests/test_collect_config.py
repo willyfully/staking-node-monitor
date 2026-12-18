@@ -47,6 +47,8 @@ class CollectConfigTest(unittest.TestCase):
         self.assertEqual(flat["bitfly.machineName"], "my machine")
         self.assertEqual(cc.redact("alertmanager.discordWebhookURL", flat["alertmanager.discordWebhookURL"]), "<set>")
         self.assertEqual(cc.redact("bitfly.apiKey", ""), "<empty>")
+        self.assertEqual(cc.redact("geth.containerTag", "ethereum/client-go:v1.17.11@sha256:" + "7" * 64),
+                         "ethereum/client-go:v1.17.11")
         self.assertEqual(cc.redact("root.checkpointSyncProvider", flat["root.checkpointSyncProvider"]),
                          "https://<credentials>@sync.example.org")
 

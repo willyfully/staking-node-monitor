@@ -671,6 +671,24 @@ smartmon_device_smart_healthy{disk="/dev/nvme0",type="nvme"} 1
         self.assertIn("15 media errors, +2 since", report._drive_line(d))
         self.assertTrue(report._drive_alert(d))
 
+    def test_bulk_config_changes_collapsed_and_digests_ignored(self):
+        from node_monitor.report import collapse_journal
+        now = int(time.time())
+        rows = [{"id": n, "ts": now, "host": "vc", "category": "config", "source": "auto",
+                 "text": f"config rp3:x{n}.containerTag: a:v1 → a:v2"} for n in range(30)]
+        rows.insert(10, {"id": 99, "ts": now, "host": "vc", "category": "config", "source": "auto",
+                         "text": "config rp3:root.version: v1.20.8 → v1.25.4"})
+        rows.append({"id": 100, "ts": now + 500, "host": "vc", "category": "note", "source": "manual",
+                     "text": "upgraded smartnode"})
+        out = collapse_journal(rows)
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out[0]["text"].startswith("31 configuration changes, e.g. rp3:root.version"))
+        # a digest appearing next to an unchanged tag is not a change
+        self.mon.track_inventory("vc", {"container a": "img:1.0"}, now)
+        self.rec.clear()
+        self.mon.track_inventory("vc", {"container a": "img:1.0@sha256:" + "ab" * 32}, now + 60)
+        self.assertEqual(self.rec.msgs, [])
+
     def test_split(self):
         text = "\n".join("line %d" % i for i in range(1000))
         chunks = _split(text, 1900)

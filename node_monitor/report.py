@@ -252,7 +252,7 @@ def build_report(store, cfg, now=None):
         headline = f"{len(open_incs)} open incident(s), worst: {worst}"
     else:
         headline = "All good: no open incidents"
-    journal = [dict(r) for r in store.journal(now - 7 * 86400, now)]
+    journal = collapse_journal([dict(r) for r in store.journal(now - 7 * 86400, now)])
     data = {"journal": journal, "headline": headline, "now": now, "clients": clients_table, "hosts": hosts_table, "missed_total": missed_total, "groups": groups_table,
             "incidents": [dict(i) for i in incidents],
             "coverage": coverage, "explorer": cfg.explorer_url,
@@ -271,7 +271,9 @@ def threshold_lines(cfg):
             f"{t.cc_min_peers} peers, syncing, optimistic or execution client offline",
             f"Execution: latest block older than {t.ec_max_head_age_seconds}s, fewer than "
             f"{t.ec_min_peers} peers, or syncing",
-            f"Alert after {t.fail_checks_before_alert} failed checks in a row (~{n_client // 60} min)",
+            (f"Alert after {t.fail_checks_before_alert} failed checks in a row (~{n_client // 60} min)"
+             if t.fail_checks_before_alert > 1 else "Alert at the first failed check (checks every "
+             f"{cfg.check_interval} s)"),
         ]),
         ("Machines", [
             f"Disk space: warning at {t.disk_warning_pct:.0f}%, critical at {t.disk_critical_pct:.0f}%",
@@ -489,6 +491,30 @@ def _incident_line(i, now):
 def _missed_total_line(totals):
     return ("Missed rewards, all groups: " +
             " · ".join(f"{w} {totals[w]:.5f}" for w, _ in WINDOWS) + " ETH")
+
+
+def collapse_journal(entries, keep=4):
+    """Many configuration changes recorded at once (a client stack upgrade) become one line
+    with a few examples; `--journal` prints them all."""
+    out, i = [], 0
+    while i < len(entries):
+        j = entries[i]
+        k = i
+        while (k + 1 < len(entries) and entries[k + 1]["category"] == "config" == j["category"]
+               and entries[k + 1]["host"] == j["host"] and abs(entries[k + 1]["ts"] - j["ts"]) <= 120):
+            k += 1
+        batch = entries[i:k + 1]
+        if len(batch) > keep + 1:
+            versions = [b for b in batch if b["text"].endswith(tuple("0123456789")) and "version" in b["text"]]
+            examples = (versions + [b for b in batch if b not in versions])[:keep]
+            text = (f"{len(batch)} configuration changes, e.g. "
+                    + "; ".join(e["text"].replace("config ", "", 1) for e in examples)
+                    + " (all: --journal)")
+            out.append({**j, "text": text})
+        else:
+            out += batch
+        i = k + 1
+    return out
 
 
 def _journal_line(j):
